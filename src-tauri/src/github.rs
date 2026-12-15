@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 use crate::carried_fields::{InstallerFields, LocaleFields};
+use crate::submission::{self, Confirmations};
 use crate::winget_version;
 use crate::yaml_generator::{InstallerDefaults, InstallerSwitches, LocaleData, YamlFile};
 
@@ -1461,6 +1462,44 @@ pub async fn fetch_unicreate_recent_prs(token: &str, limit: Option<u32>) -> Resu
         .collect())
 }
 
+#[derive(Debug, Serialize)]
+pub struct OpenPullRequest {
+    pub url: String,
+    pub title: String,
+}
+
+/// The open pull requests in winget-pkgs for this version of the package.
+pub async fn find_open_pull_requests(
+    package_id: &str,
+    version: &str,
+    token: Option<&str>,
+) -> Result<Vec<OpenPullRequest>, String> {
+    validate_package_id(package_id)?;
+    let query = format!("repo:microsoft/winget-pkgs is:pr is:open in:title \"{package_id}\"");
+    let url = reqwest::Url::parse_with_params(
+        "https://api.github.com/search/issues",
+        [("q", query.as_str()), ("sort", "created"), ("order", "desc"), ("per_page", "100")],
+    )
+    .map_err(|e| format!("URL parse failed: {}", e))?;
+
+    let resp = http_client()
+        .get(url)
+        .headers(build_headers_optional(token))
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub search failed (HTTP {})", resp.status()));
+    }
+    let search: SearchIssuesResponse = resp.json().await.map_err(|e| format!("Parse error: {}", e))?;
+    Ok(search
+        .items
+        .into_iter()
+        .filter(|item| crate::submission::is_same_change(&item.title, package_id, version))
+        .map(|item| OpenPullRequest { url: item.html_url, title: item.title })
+        .collect())
+}
+
 fn http_client() -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1830,6 +1869,7 @@ pub async fn submit_manifest(
     package_id: &str,
     version: &str,
     is_update: bool,
+    confirmations: &Confirmations,
 ) -> Result<String, String> {
     validate_package_id(package_id)?;
     validate_version(version)?;
@@ -1842,6 +1882,19 @@ pub async fn submit_manifest(
         if file.content.len() > 512 * 1024 {
             return Err("YAML file content too large (max 512 KB)".to_string());
         }
+    }
+
+    // The pull request says that all of this is done, see `pull_request_body`.
+    confirmations.check()?;
+    let validation = submission::validate(yaml_files).await?;
+    if !validation.passed {
+        return Err(format!("winget validate failed: {}", validation.output));
+    }
+    if !validation.current_schema {
+        return Err("The manifest does not use the current schema".to_string());
+    }
+    if let Some(other) = find_open_pull_requests(package_id, version, Some(token)).await?.first() {
+        return Err(format!("There already is an open pull request for this version: {}", other.url));
     }
 
     let client = http_client();
@@ -1981,10 +2034,7 @@ pub async fn submit_manifest(
             title: format!("{}: {} version {}", if is_update { "New version" } else { "New package" }, package_id, version),
             head: format!("{}:{}", username, branch_name),
             base: "master".to_string(),
-            body: format!(
-                "## Package: {}\n## Version: {}\n\nCreated with [UniCreate](https://github.com/drrakendu78/UniCreate)",
-                package_id, version
-            ),
+            body: submission::pull_request_body(package_id, version, is_update, confirmations.issue),
         })
         .send()
         .await

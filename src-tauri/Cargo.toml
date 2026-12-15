@@ -42,3 +42,5 @@ cab = "0.6.0"
 
 [target.'cfg(windows)'.dependencies]
 is_elevated = "0.1"
+# Already used by tauri-runtime-cef. Named here because only then build.rs is told where CEF is.
+cef-dll-sys = { version = "156", default-features = false }

@@ -35,7 +35,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../updater/target/release/unicreate-updater.exe": "UniCreate-Updater.exe"
+      "../updater/target/release/unicreate-updater.exe": "UniCreate-Updater.exe",
+      "cef-locales/*.pak": "locales/"
     },
     "windows": {
       "nsis": {

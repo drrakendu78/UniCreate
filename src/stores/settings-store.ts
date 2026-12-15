@@ -17,6 +17,8 @@ interface SettingsStore {
   neverSaveSession: boolean;
   ephemeralTimeoutMinutes: EphemeralTimeout;
   proxyUrl: string;
+  /** GitHub account that has signed the agreement winget-pkgs asks for, as the user said. */
+  claSignedBy: string | null;
   setLanguage: (lang: LanguageSetting) => void;
   setSystemLanguage: (lang: AppLanguage) => void;
   setDefaultLocale: (locale: string) => void;
@@ -25,6 +27,7 @@ interface SettingsStore {
   setNeverSaveSession: (value: boolean) => void;
   setEphemeralTimeoutMinutes: (minutes: EphemeralTimeout) => void;
   setProxyUrl: (url: string) => void;
+  setClaSignedBy: (user: string | null) => void;
 }
 
 export const useSettingsStore = create<SettingsStore>()(persist((set) => ({
@@ -36,6 +39,7 @@ export const useSettingsStore = create<SettingsStore>()(persist((set) => ({
   neverSaveSession: false,
   ephemeralTimeoutMinutes: 15,
   proxyUrl: "",
+  claSignedBy: null,
 
   setLanguage: (language) => set({ language }),
   setSystemLanguage: (systemLanguage) => set({ systemLanguage }),
@@ -45,6 +49,7 @@ export const useSettingsStore = create<SettingsStore>()(persist((set) => ({
   setNeverSaveSession: (neverSaveSession) => set({ neverSaveSession }),
   setEphemeralTimeoutMinutes: (ephemeralTimeoutMinutes) => set({ ephemeralTimeoutMinutes }),
   setProxyUrl: (proxyUrl) => set({ proxyUrl: proxyUrl.trim() }),
+  setClaSignedBy: (claSignedBy) => set({ claSignedBy }),
 }), {
   name: "unicreate-settings",
   version: 1,

@@ -7,6 +7,7 @@ mod installer_entry;
 mod language;
 mod latest_url;
 mod manifest_edit;
+mod submission;
 mod winget_version;
 mod yaml_diff;
 mod yaml_generator;
@@ -408,8 +409,29 @@ async fn submit_manifest(
     package_id: String,
     version: String,
     is_update: bool,
+    confirmations: submission::Confirmations,
 ) -> Result<String, String> {
-    github::submit_manifest(&token, &yaml_files, &package_id, &version, is_update).await
+    github::submit_manifest(&token, &yaml_files, &package_id, &version, is_update, &confirmations).await
+}
+
+#[tauri::command]
+async fn validate_manifest(yaml_files: Vec<YamlFile>) -> Result<submission::Validation, String> {
+    submission::validate(&yaml_files).await
+}
+
+/// Installs the package on this computer with winget, as the user asked for.
+#[tauri::command]
+async fn test_manifest_install(yaml_files: Vec<YamlFile>) -> Result<(), String> {
+    submission::test_install(&yaml_files).await
+}
+
+#[tauri::command]
+async fn find_open_pull_requests(
+    package_id: String,
+    version: String,
+    token: Option<String>,
+) -> Result<Vec<github::OpenPullRequest>, String> {
+    github::find_open_pull_requests(&package_id, &version, token.as_deref()).await
 }
 
 #[tauri::command]
@@ -540,8 +562,11 @@ fn cef_runtime() -> tauri_runtime_cef::Cef {
     // Chromium relaunches itself without admin rights when started elevated. The update
     // flow restarts the app as admin on purpose (see `restart_as_admin`) so it can run
     // the installer, so keep the elevation the app was started with, as WebView2 did.
-    #[allow(unused_mut)]
     let mut cef = tauri_runtime_cef::Cef::default().command_line_arg("--do-not-de-elevate", None::<String>);
+
+    if let Some(locale) = language::chromium_locale() {
+        cef = cef.locale(locale);
+    }
 
     // Chromium's profile lives in `{user cache}/{identifier}/cef` by default. Keep its
     // log there as well: CEF otherwise writes `debug.log` next to the executable,
@@ -617,6 +642,9 @@ pub fn run() {
             fetch_recent_package_ids,
             fetch_pr_statuses,
             submit_manifest,
+            validate_manifest,
+            test_manifest_install,
+            find_open_pull_requests,
             store_github_token,
             get_github_token,
             clear_github_token,

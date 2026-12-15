@@ -171,6 +171,27 @@ export interface OutdatedUrl {
   error: string | null;
 }
 
+/** Result of `winget validate`. */
+export interface ManifestValidation {
+  passed: boolean;
+  currentSchema: boolean;
+  /** Errors, or warnings when it passed. Empty without any. */
+  output: string;
+}
+
+export interface OpenPullRequest {
+  url: string;
+  title: string;
+}
+
+/** The points of the pull request checklist that only the user can know. */
+export interface Confirmations {
+  claSigned: boolean;
+  installTested: boolean;
+  /** Number of the issue in winget-pkgs, null when there is none. */
+  issue: number | null;
+}
+
 export interface ManifestCheck {
   packageIdValid: boolean;
   metadataComplete: boolean;

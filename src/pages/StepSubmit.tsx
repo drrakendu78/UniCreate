@@ -4,6 +4,8 @@ import { useHistoryStore } from "@/stores/history-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useDeviceFlow } from "@/hooks/use-device-flow";
+import { useSubmissionChecks } from "@/hooks/use-submission-checks";
+import { SubmissionChecklist } from "@/components/SubmissionChecklist";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import type { GitHubUser, OutdatedUrl } from "@/lib/types";
@@ -39,6 +41,12 @@ export function StepSubmit() {
   const [rememberToken, setRememberToken] = useState(false);
 
   const df = useDeviceFlow(neverSaveSession ? false : rememberToken);
+  const checks = useSubmissionChecks(githubUser);
+
+  // The files are not saved: after a restart on this page, the previous one generates them again.
+  useEffect(() => {
+    if (useManifestStore.getState().generatedYaml.length === 0) setStep("review");
+  }, [setStep]);
 
   // Sync with shared auth session
   useEffect(() => {
@@ -148,7 +156,7 @@ export function StepSubmit() {
       const url = await invoke<string>("submit_manifest", {
         token: trimmedToken, yamlFiles: generatedYaml,
         packageId: manifest.packageIdentifier, version: manifest.packageVersion,
-        isUpdate,
+        isUpdate, confirmations: checks.confirmations,
       });
       setPrUrl(url);
       const now = new Date().toISOString();
@@ -164,12 +172,14 @@ export function StepSubmit() {
     } catch (e) {
       const message = String(e);
       setError(errorText(message));
-      if (/(invalid token|http 401|401)/i.test(message)) {
+      // Other messages may contain 401 too, for example in the number of a pull request.
+      if (/invalid token|bad credentials|\(HTTP 401/i.test(message)) {
         await invoke("clear_github_token").catch(() => {});
         clearSession(); setToken(""); setGithubUser(null);
         addToast(t("session.expired"), "info");
       } else {
         addToast(t("submit.prFailedToast"), "error");
+        checks.recheck();
       }
     } finally {
       setIsSubmitting(false);
@@ -281,6 +291,8 @@ export function StepSubmit() {
         )}
       </section>
 
+      <SubmissionChecklist checks={checks} githubUser={githubUser} disabled={isSubmitting} />
+
       <section className="rounded-xl border border-border bg-card/50 p-5 space-y-3">
         <h3 className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("submit.summary")}</h3>
         <div className="grid grid-cols-2 gap-2.5">
@@ -309,7 +321,7 @@ export function StepSubmit() {
         <button onClick={() => setStep("review")} className="flex items-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" />{t("submit.back")}
         </button>
-        <button onClick={handleSubmit} disabled={!githubUser || isSubmitting} data-action="primary"
+        <button onClick={handleSubmit} disabled={!githubUser || isSubmitting || !checks.complete} data-action="primary"
           className={cn("flex items-center gap-2 rounded-lg px-5 py-2 text-[13px] font-medium transition-all duration-200", "bg-emerald-600 text-white hover:bg-emerald-500 active:scale-[0.98]", "disabled:cursor-not-allowed disabled:opacity-40")}>
           {isSubmitting ? (<><Loader2 className="h-3.5 w-3.5 animate-spin" />{t(isChecking ? "submit.checkingHashes" : "submit.creatingPr")}</>) : (<><Send className="h-3.5 w-3.5" />{t("submit.submitPr")}</>)}
         </button>

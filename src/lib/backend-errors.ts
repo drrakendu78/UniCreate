@@ -84,6 +84,20 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "Cannot create directory: {}": "フォルダーを作成できませんでした: {0}",
     "Cannot write file: {}": "ファイルに書き込めませんでした: {0}",
     "Invalid file name: {}": "ファイル名が正しくありません: {0}",
+    "The checklist is not complete": "チェックリストにチェックの付いていない項目があります",
+    "There is no manifest to check": "検証するマニフェストがありません",
+    "winget validate failed: {}": "winget validate の検証に通りませんでした: {0}",
+    "The manifest does not use the current schema": "マニフェストのスキーマのバージョンが 1.28.0 ではありません",
+    "There already is an open pull request for this version: {}":
+      "このバージョンのオープンなプルリクエストがすでにあります: {0}",
+    "winget was not found. Install \"App Installer\" from the Microsoft Store.":
+      "winget が見つかりません。Microsoft Store から「アプリ インストーラー」をインストールしてください。",
+    "Cannot start winget: {}": "winget を起動できませんでした: {0}",
+    "winget did not answer": "winget から応答がありませんでした",
+    "winget may not install local manifests on this computer. Run this command once as administrator: {}":
+      "この PC では、winget によるローカルのマニフェストからのインストールが許可されていません。次のコマンドを管理者として 1 回実行してください: {0}",
+    "The installation did not succeed (winget error {})": "インストールに失敗しました (winget のエラー {0})",
+    "The installation was interrupted": "インストールが中断されました",
     "Fork failed: {}": "winget-pkgs をフォークできませんでした: {0}",
     "Get ref failed: {}": "winget-pkgs の最新の状態を取得できませんでした: {0}",
     "Blob create failed: {}": "ファイルを GitHub に送信できませんでした: {0}",

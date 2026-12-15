@@ -32,6 +32,7 @@
 - **Multi-Locale Support** - Add translations for package descriptions in multiple languages (en-US, fr-FR, de-DE, etc.) with dedicated locale manifests.
 - **Live YAML Preview** - Review generated manifests (version, installer, and locale files) before submitting. Copy to clipboard or save to disk.
 - **One-Click GitHub Submit** - Sign in with GitHub via OAuth Device Flow and submit your manifest PR to `microsoft/winget-pkgs` directly from the app.
+- **Checklist Before Submitting** - The manifest has to pass `winget validate`, and UniCreate looks for other open pull requests for the same version. The PR contains the completed checklist of winget-pkgs.
 - **Secure Token Storage** - Optionally store your session in the OS keychain (Windows Credential Manager) for seamless re-authentication.
 - **Submission History** - Track your past submissions with direct links to pull requests.
 - **MSIX Signature Extraction** - Automatically extracts `SignatureSha256` from MSIX packages for proper manifest generation.
@@ -70,7 +71,7 @@ Download the latest installer from the [Releases](https://github.com/drrakendu78
 2. **Add an installer** - Paste the download URL and click "Analyze and Add"
 3. **Fill metadata** - Package name, publisher, description (auto-filled from GitHub if applicable)
 4. **Review** the generated YAML files
-5. **Submit** - Sign in with GitHub and submit your PR in one click
+5. **Submit** - Sign in with GitHub, complete the checklist and submit your PR
 
 ## Demo
 

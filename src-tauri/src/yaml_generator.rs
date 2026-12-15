@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::carried_fields::{InstallerFields, LocaleFields};
 
-const MANIFEST_SCHEMA_VERSION: &str = "1.28.0";
+pub const MANIFEST_SCHEMA_VERSION: &str = "1.28.0";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
