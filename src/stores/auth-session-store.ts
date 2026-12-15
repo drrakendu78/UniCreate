@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { invoke } from "@tauri-apps/api/core";
 import { useSettingsStore } from "./settings-store";
 
 function getEphemeralTtlMs(): number {
@@ -11,10 +12,15 @@ interface AuthSessionStore {
   savedSessionAvatar: string | null;
   hasSavedSession: boolean;
   ephemeralSessionExpiresAt: number | null;
+  /** The window to sign in with, see ProfileButton. */
+  signInOpen: boolean;
+  setSignInOpen: (open: boolean) => void;
   setSession: (token: string | null, user: string | null, avatar: string | null, saved: boolean) => void;
   touchEphemeralSession: () => void;
   isEphemeralSessionExpired: () => boolean;
   clearSession: () => void;
+  /** Also deletes the saved session. */
+  signOut: () => Promise<void>;
 }
 
 export const useAuthSessionStore = create<AuthSessionStore>((set, get) => ({
@@ -23,6 +29,9 @@ export const useAuthSessionStore = create<AuthSessionStore>((set, get) => ({
   savedSessionAvatar: null,
   hasSavedSession: false,
   ephemeralSessionExpiresAt: null,
+  signInOpen: false,
+
+  setSignInOpen: (signInOpen) => set({ signInOpen }),
 
   setSession: (token, user, avatar, saved) =>
     set({
@@ -55,4 +64,9 @@ export const useAuthSessionStore = create<AuthSessionStore>((set, get) => ({
       hasSavedSession: false,
       ephemeralSessionExpiresAt: null,
     }),
+
+  signOut: async () => {
+    await invoke("clear_github_token").catch(() => {});
+    get().clearSession();
+  },
 }));

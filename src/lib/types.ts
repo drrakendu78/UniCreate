@@ -9,7 +9,8 @@ export type InstallerType =
   | "wix"
   | "burn"
   | "zip"
-  | "portable";
+  | "portable"
+  | "font";
 
 export type Scope = "user" | "machine";
 
@@ -33,10 +34,22 @@ export interface InstallerSwitches {
   repair?: string;
 }
 
+/** Arguments that choose the scope, for an installer that supports both. */
+export interface ScopeSwitches {
+  user: string;
+  machine: string;
+}
+
+/** What the user should know about the arguments that were filled in. */
+export type SwitchNote = "guessed" | "noRestartArgument";
+
 export interface NestedInstallerFile {
   relativeFilePath: string;
   portableCommandAlias?: string;
 }
+
+/** Manifest fields of the previous version that the app does not show. Only passed back to the backend. */
+export type CarriedFields = Record<string, unknown>;
 
 export interface InstallerEntry {
   architecture: Architecture;
@@ -53,6 +66,15 @@ export interface InstallerEntry {
   elevationRequirement?: ElevationRequirement;
   nestedInstallerType?: InstallerType;
   nestedInstallerFiles?: NestedInstallerFile[];
+  carriedFields?: CarriedFields;
+  /** Not part of the manifest. */
+  scopeSwitches?: ScopeSwitches;
+  /** Not part of the manifest. */
+  switchNote?: SwitchNote;
+  /** The "latest version" URL that `installerUrl` was found with. Not part of the manifest. */
+  originalUrl?: string;
+  /** Another file may be behind `installerUrl` later on. Not part of the manifest. */
+  urlMayChange?: boolean;
 }
 
 export interface InstallerDefaults {
@@ -63,6 +85,7 @@ export interface InstallerDefaults {
   installModes?: InstallMode[];
   upgradeBehavior?: UpgradeBehavior;
   elevationRequirement?: ElevationRequirement;
+  carriedFields?: CarriedFields;
 }
 
 export interface InstallerTemplateEntry {
@@ -75,6 +98,7 @@ export interface InstallerTemplateEntry {
   productCode?: string;
   upgradeBehavior?: UpgradeBehavior;
   elevationRequirement?: ElevationRequirement;
+  carriedFields?: CarriedFields;
 }
 
 export interface LocaleData {
@@ -97,6 +121,7 @@ export interface LocaleData {
   releaseNotes?: string;
   releaseNotesUrl?: string;
   releaseDate?: string;
+  carriedFields?: CarriedFields;
 }
 
 export interface ManifestData {
@@ -117,6 +142,85 @@ export interface HashResult {
   detectedType?: InstallerType;
   detectedArch?: Architecture;
   signatureSha256?: string;
+  /** What the backend read in the file. Only passed back to it. */
+  analysis: { technology?: InstallerType; architecture?: Architecture };
+  filePath?: string;
+}
+
+/** The fields of the "Add installers" form, for the backend. */
+export interface EntryOptions {
+  architecture: Architecture;
+  installerType: InstallerType;
+  /** Picked by the user for this installer, rather than just what the form shows. */
+  architectureChosen: boolean;
+  installerTypeChosen: boolean;
+  nestedInstallerType: InstallerType;
+  nestedRelativeFilePath: string;
+  nestedPortableAlias: string;
+  templates: InstallerTemplateEntry[];
+}
+
+export interface AnalyzedInstaller {
+  entry: InstallerEntry;
+  metadata: RepoMetadata | null;
+}
+
+/** An installer URL whose file is not the one that was hashed, or could not be checked. */
+export interface OutdatedUrl {
+  url: string;
+  error: string | null;
+}
+
+/** Result of `winget validate`. */
+export interface ManifestValidation {
+  passed: boolean;
+  currentSchema: boolean;
+  /** Errors, or warnings when it passed. Empty without any. */
+  output: string;
+}
+
+export interface OpenPullRequest {
+  url: string;
+  title: string;
+}
+
+/** The points of the pull request checklist that only the user can know. */
+export interface Confirmations {
+  claSigned: boolean;
+  installTested: boolean;
+  /** Number of the issue in winget-pkgs, null when there is none. */
+  issue: number | null;
+}
+
+export interface ManifestCheck {
+  packageIdValid: boolean;
+  metadataComplete: boolean;
+  /** One per installer. */
+  duplicateInstallers: boolean[];
+}
+
+export interface DiffLine {
+  type: "same" | "add" | "remove";
+  content: string;
+  oldNum: number | null;
+  newNum: number | null;
+}
+
+export interface YamlDiff {
+  lines: DiffLine[];
+  added: number;
+  removed: number;
+}
+
+/** Languages of the interface. Same list as `LANGUAGES` in `src-tauri/src/language.rs`. */
+export type AppLanguage = "en" | "fr" | "ja" | "zh-Hans" | "zh-Hant";
+
+export interface PolicyConfig {
+  neverSaveSession: true | null;
+  ephemeralTimeoutMinutes: 5 | 10 | 15 | 30 | null;
+  proxyUrl: string | null;
+  autoCheckUpdates: false | null;
+  language: AppLanguage | null;
 }
 
 export interface YamlFile {
@@ -169,35 +273,12 @@ export interface RepoMetadata {
 export interface ExistingManifest {
   packageIdentifier: string;
   latestVersion: string;
-  publisher: string;
-  packageName: string;
-  license: string;
-  shortDescription: string;
-  description: string | null;
-  publisherUrl: string | null;
-  publisherSupportUrl: string | null;
-  packageUrl: string | null;
-  licenseUrl: string | null;
-  privacyUrl: string | null;
-  copyright: string | null;
-  copyrightUrl: string | null;
-  author: string | null;
-  moniker: string | null;
-  tags: string[];
-  releaseNotes: string | null;
-  releaseNotesUrl: string | null;
-  packageLocale: string;
+  /** The default locale. */
+  locale: LocaleData;
   minimumOSVersion: string | null;
   installerDefaults: InstallerDefaults | null;
   installerTemplates: InstallerTemplateEntry[];
   additionalLocales: LocaleData[];
-}
-
-export interface RecoveredPr {
-  pr_url: string;
-  title: string;
-  created_at: string;
-  user_login: string;
 }
 
 export interface AppUpdateInfo {
@@ -205,7 +286,6 @@ export interface AppUpdateInfo {
   latestVersion: string;
   hasUpdate: boolean;
   releaseNotes: string | null;
-  releaseUrl: string;
   publishedAt: string | null;
   downloadUrl: string | null;
   downloadName: string | null;

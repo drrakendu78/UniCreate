@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-const MANIFEST_SCHEMA_VERSION: &str = "1.9.0";
+use crate::carried_fields::{InstallerFields, LocaleFields};
+
+pub const MANIFEST_SCHEMA_VERSION: &str = "1.28.0";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -8,29 +10,44 @@ pub struct ManifestData {
     pub package_identifier: String,
     pub package_version: String,
     pub default_locale: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "minimumOSVersion")]
     pub minimum_os_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_defaults: Option<InstallerDefaults>,
     pub installers: Vec<InstallerEntry>,
     pub locale: LocaleData,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_locales: Option<Vec<LocaleData>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_locale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_switches: Option<InstallerSwitches>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub install_modes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upgrade_behavior: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elevation_requirement: Option<String>,
+    /// From the previous version, not shown in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_fields: Option<InstallerFields>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct NestedInstallerFile {
     pub relative_file_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub portable_command_alias: Option<String>,
 }
 
@@ -39,31 +56,105 @@ pub struct NestedInstallerFile {
 pub struct InstallerEntry {
     pub architecture: String,
     pub installer_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_locale: Option<String>,
     pub installer_url: String,
     pub installer_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_switches: Option<InstallerSwitches>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub install_modes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signature_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub product_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upgrade_behavior: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elevation_requirement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nested_installer_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nested_installer_files: Option<Vec<NestedInstallerFile>>,
+    /// From the previous version, not shown in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_fields: Option<InstallerFields>,
+    /// Shown in the app, not part of the manifest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_switches: Option<ScopeSwitches>,
+    /// Shown in the app, not part of the manifest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch_note: Option<SwitchNote>,
+    /// The "latest version" URL that `installer_url` was found with (see `latest_url.rs`).
+    /// Shown in the app, not part of the manifest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_url: Option<String>,
+    /// Another file may be behind `installer_url` later on. Not part of the manifest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub url_may_change: bool,
 }
 
+/// Arguments that choose the scope, for an installer that supports both.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ScopeSwitches {
+    pub user: String,
+    pub machine: String,
+}
+
+/// What the user should know about the arguments that were filled in.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum SwitchNote {
+    /// The tool that built the installer is unknown: the arguments have to be checked.
+    Guessed,
+    /// NSIS has no standard "do not restart" argument.
+    NoRestartArgument,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallerSwitches {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub silent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub silent_with_progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interactive: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub install_location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub custom: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repair: Option<String>,
+}
+
+impl InstallerSwitches {
+    /// Manifest name and value of every switch that is set, in the order of the schema.
+    fn entries(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("Silent", &self.silent),
+            ("SilentWithProgress", &self.silent_with_progress),
+            ("Interactive", &self.interactive),
+            ("InstallLocation", &self.install_location),
+            ("Log", &self.log),
+            ("Upgrade", &self.upgrade),
+            ("Custom", &self.custom),
+            ("Repair", &self.repair),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value.as_deref().filter(|v| !v.is_empty())?)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries().next().is_none()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -71,23 +162,40 @@ pub struct InstallerSwitches {
 pub struct LocaleData {
     pub package_locale: String,
     pub publisher: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub publisher_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub publisher_support_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub privacy_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     pub package_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub package_url: Option<String>,
     pub license: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub license_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub copyright_url: Option<String>,
     pub short_description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub moniker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub release_notes_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// From the previous version, not shown in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_fields: Option<LocaleFields>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -97,11 +205,8 @@ pub struct YamlFile {
     pub content: String,
 }
 
-fn opt_field(key: &str, value: &Option<String>) -> String {
-    match value {
-        Some(v) if !v.is_empty() => format_yaml_field(key, v),
-        _ => String::new(),
-    }
+fn filled(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|value| !value.is_empty())
 }
 
 fn needs_yaml_quotes(value: &str) -> bool {
@@ -109,44 +214,13 @@ fn needs_yaml_quotes(value: &str) -> bool {
         return true;
     }
 
-    let lower = value.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off"
-    ) {
-        return true;
-    }
-
-    let starts_with_special = matches!(
-        value.chars().next(),
-        Some('-'
-            | '?'
-            | ':'
-            | ','
-            | '['
-            | ']'
-            | '{'
-            | '}'
-            | '#'
-            | '&'
-            | '*'
-            | '!'
-            | '|'
-            | '>'
-            | '@'
-            | '`'
-            | '"'
-            | '\'')
-    );
-    if starts_with_special {
-        return true;
-    }
-
-    value.contains(": ")
+    let is_word = ["null", "~", "true", "false", "yes", "no", "on", "off"].iter().any(|w| value.eq_ignore_ascii_case(w));
+    is_word
+        || value.starts_with(|c| "-?:,[]{}#&*!|>@`\"'".contains(c))
+        || value.contains(": ")
         || value.contains(" #")
         || value.ends_with(':')
-        || value.contains('\t')
-        || value.chars().any(|c| c.is_control())
+        || value.contains(|c: char| c.is_control())
 }
 
 fn format_yaml_scalar(value: &str) -> String {
@@ -171,448 +245,231 @@ fn format_yaml_field(key: &str, value: &str) -> String {
     }
 }
 
-fn schema_header(manifest_kind: &str) -> String {
-    format!(
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.{}.{}.schema.json\n\n",
-        manifest_kind, MANIFEST_SCHEMA_VERSION
-    )
+/// A field of the manifest itself, left out when it is empty.
+fn opt_field(key: &str, value: &Option<String>) -> String {
+    filled(value).map(|value| format_yaml_field(key, value)).unwrap_or_default()
 }
 
-fn generate_version_yaml(m: &ManifestData) -> YamlFile {
-    let mut content = schema_header("version");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("DefaultLocale", &m.default_locale));
-    content.push_str(&format_yaml_field("ManifestType", "version"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
+/// A field on one line, further in. Left out without a value.
+fn line(start: &str, key: &str, value: Option<&str>) -> String {
+    value.map(|value| format!("{start}{key}: {}\n", format_yaml_scalar(value))).unwrap_or_default()
+}
+
+fn list(indent: &str, key: &str, items: &Option<Vec<String>>) -> String {
+    let Some(items) = items.as_ref().filter(|items| !items.is_empty()) else {
+        return String::new();
+    };
+    let items: String = items.iter().map(|item| format!("{indent}- {}\n", format_yaml_scalar(item))).collect();
+    format!("{indent}{key}:\n{items}")
+}
+
+/// A file of the manifest, around what is special to its kind.
+fn yaml_file(m: &ManifestData, kind: &str, name: &str, fields: &str) -> YamlFile {
+    let schema = MANIFEST_SCHEMA_VERSION;
+    let id = &m.package_identifier;
     YamlFile {
-        file_name: format!("{}.yaml", m.package_identifier),
-        content,
+        file_name: format!("{id}{name}.yaml"),
+        content: [
+            &format!("# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{schema}.schema.json\n\n"),
+            &format_yaml_field("PackageIdentifier", id),
+            &format_yaml_field("PackageVersion", &m.package_version),
+            fields,
+            &format_yaml_field("ManifestType", kind),
+            &format_yaml_field("ManifestVersion", schema),
+        ]
+        .concat(),
     }
+}
+
+fn format_switches(indent: &str, switches: &InstallerSwitches) -> String {
+    if switches.is_empty() {
+        return String::new();
+    }
+    let start = format!("{indent}  ");
+    let lines: String = switches.entries().map(|(key, value)| line(&start, key, Some(value))).collect();
+    format!("{indent}InstallerSwitches:\n{lines}")
+}
+
+/// winget gives an installer every top-level value it does not set itself. A top-level value
+/// is only kept when all installers have one of their own: what the app shows for an installer
+/// is then what winget uses, also after a value was cleared.
+fn shared_scope(m: &ManifestData) -> Option<&str> {
+    let scope = filled(&m.installer_defaults.as_ref()?.scope)?;
+    m.installers.iter().all(|i| filled(&i.scope).is_some()).then_some(scope)
+}
+
+/// Like [`shared_scope`]. winget inherits switches one by one.
+fn shared_switches(m: &ManifestData) -> Option<&InstallerSwitches> {
+    let shared = m.installer_defaults.as_ref()?.installer_switches.as_ref()?;
+    m.installers
+        .iter()
+        .all(|installer| {
+            installer.installer_switches.as_ref().is_some_and(|own| {
+                shared.entries().all(|(key, _)| own.entries().any(|(own_key, _)| own_key == key))
+            })
+        })
+        .then_some(shared)
 }
 
 fn generate_installer_yaml(m: &ManifestData) -> YamlFile {
-    let mut content = schema_header("installer");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
+    let scope = shared_scope(m);
+    let switches = shared_switches(m);
+    let shared = m.installer_defaults.as_ref();
 
-    if let Some(ref os) = m.minimum_os_version {
-        if !os.is_empty() {
-            content.push_str(&format_yaml_field("MinimumOSVersion", os));
-        }
+    let mut out = opt_field("MinimumOSVersion", &m.minimum_os_version);
+    if let Some(shared) = shared {
+        out += &opt_field("InstallerLocale", &shared.installer_locale);
+        out += &opt_field("InstallerType", &shared.installer_type);
+        out += &line("", "Scope", scope);
+        out += &opt_field("UpgradeBehavior", &shared.upgrade_behavior);
+        out += &opt_field("ElevationRequirement", &shared.elevation_requirement);
+        out += &list("", "InstallModes", &shared.install_modes);
+        out += &switches.map(|switches| format_switches("", switches)).unwrap_or_default();
+        out += &shared.carried_fields.as_ref().map(|fields| fields.to_yaml("")).unwrap_or_default();
     }
 
-    if let Some(ref defaults) = m.installer_defaults {
-        if let Some(ref locale) = defaults.installer_locale {
-            if !locale.is_empty() {
-                content.push_str(&format_yaml_field("InstallerLocale", locale));
-            }
-        }
-        if let Some(ref installer_type) = defaults.installer_type {
-            if !installer_type.is_empty() {
-                content.push_str(&format_yaml_field("InstallerType", installer_type));
-            }
-        }
-        if let Some(ref scope) = defaults.scope {
-            if !scope.is_empty() {
-                content.push_str(&format_yaml_field("Scope", scope));
-            }
-        }
-        if let Some(ref ub) = defaults.upgrade_behavior {
-            if !ub.is_empty() {
-                content.push_str(&format_yaml_field("UpgradeBehavior", ub));
-            }
-        }
-        if let Some(ref er) = defaults.elevation_requirement {
-            if !er.is_empty() {
-                content.push_str(&format_yaml_field("ElevationRequirement", er));
-            }
-        }
-        if let Some(ref modes) = defaults.install_modes {
-            if !modes.is_empty() {
-                content.push_str("InstallModes:\n");
-                for mode in modes {
-                    content.push_str(&format!("- {}\n", format_yaml_scalar(mode)));
-                }
-            }
-        }
-        if let Some(ref switches) = defaults.installer_switches {
-            let silent = switches
-                .silent
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let silent_with_progress = switches
-                .silent_with_progress
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let custom = switches
-                .custom
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let interactive = switches
-                .interactive
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let install_location = switches
-                .install_location
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let log = switches
-                .log
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let upgrade = switches
-                .upgrade
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
-            let repair = switches
-                .repair
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .cloned();
+    out += "Installers:\n";
+    for installer in &m.installers {
+        // What is the same for all installers is not repeated.
+        let own = |value, shared: Option<&Option<String>>| {
+            filled(value).filter(|value| Some(*value) != shared.and_then(|shared| shared.as_deref()))
+        };
+        let same_type = shared
+            .and_then(|shared| shared.installer_type.as_ref())
+            .is_some_and(|shared| shared.eq_ignore_ascii_case(&installer.installer_type));
 
-            if silent.is_some()
-                || silent_with_progress.is_some()
-                || custom.is_some()
-                || interactive.is_some()
-                || install_location.is_some()
-                || log.is_some()
-                || upgrade.is_some()
-                || repair.is_some()
-            {
-                content.push_str("InstallerSwitches:\n");
-                if let Some(v) = silent {
-                    content.push_str(&format!("  Silent: {}\n", format_yaml_scalar(&v)));
-                }
-                if let Some(v) = silent_with_progress {
-                    content.push_str(&format!(
-                        "  SilentWithProgress: {}\n",
-                        format_yaml_scalar(&v)
-                    ));
-                }
-                if let Some(v) = interactive {
-                    content.push_str(&format!("  Interactive: {}\n", format_yaml_scalar(&v)));
-                }
-                if let Some(v) = install_location {
-                    content.push_str(&format!(
-                        "  InstallLocation: {}\n",
-                        format_yaml_scalar(&v)
-                    ));
-                }
-                if let Some(v) = log {
-                    content.push_str(&format!("  Log: {}\n", format_yaml_scalar(&v)));
-                }
-                if let Some(v) = upgrade {
-                    content.push_str(&format!("  Upgrade: {}\n", format_yaml_scalar(&v)));
-                }
-                if let Some(v) = custom {
-                    content.push_str(&format!("  Custom: {}\n", format_yaml_scalar(&v)));
-                }
-                if let Some(v) = repair {
-                    content.push_str(&format!("  Repair: {}\n", format_yaml_scalar(&v)));
-                }
+        out += &line("- ", "Architecture", Some(&installer.architecture));
+        out += &line("  ", "InstallerLocale", own(&installer.installer_locale, shared.map(|s| &s.installer_locale)));
+        out += &line("  ", "InstallerType", (!same_type).then_some(&installer.installer_type));
+        out += &line("  ", "InstallerUrl", Some(&installer.installer_url));
+        out += &line("  ", "InstallerSha256", Some(&installer.installer_sha256));
+        out += &line("  ", "NestedInstallerType", filled(&installer.nested_installer_type));
+        if let Some(files) = installer.nested_installer_files.as_ref().filter(|files| !files.is_empty()) {
+            out += "  NestedInstallerFiles:\n";
+            for file in files {
+                out += &line("  - ", "RelativeFilePath", Some(&file.relative_file_path));
+                out += &line("    ", "PortableCommandAlias", filled(&file.portable_command_alias));
             }
         }
+        out += &line("  ", "Scope", filled(&installer.scope).filter(|own| Some(*own) != scope));
+        out += &line("  ", "SignatureSha256", filled(&installer.signature_sha256));
+        out += &line("  ", "ProductCode", filled(&installer.product_code));
+        out += &line("  ", "UpgradeBehavior", own(&installer.upgrade_behavior, shared.map(|s| &s.upgrade_behavior)));
+        out += &line(
+            "  ",
+            "ElevationRequirement",
+            own(&installer.elevation_requirement, shared.map(|s| &s.elevation_requirement)),
+        );
+        if shared.is_none_or(|shared| shared.install_modes != installer.install_modes) {
+            out += &list("  ", "InstallModes", &installer.install_modes);
+        }
+        if let Some(own) = &installer.installer_switches {
+            if !switches.is_some_and(|shared| shared.entries().eq(own.entries())) {
+                out += &format_switches("  ", own);
+            }
+        }
+        out += &installer.carried_fields.as_ref().map(|fields| fields.to_yaml("  ")).unwrap_or_default();
     }
-
-    // Helper closures to check if a per-installer value differs from the defaults
-    let default_locale = m.installer_defaults.as_ref().and_then(|d| d.installer_locale.as_ref());
-    let default_type = m.installer_defaults.as_ref().and_then(|d| d.installer_type.as_ref());
-    let default_scope = m.installer_defaults.as_ref().and_then(|d| d.scope.as_ref());
-    let default_ub = m.installer_defaults.as_ref().and_then(|d| d.upgrade_behavior.as_ref());
-    let default_er = m.installer_defaults.as_ref().and_then(|d| d.elevation_requirement.as_ref());
-    let default_modes = m.installer_defaults.as_ref().and_then(|d| d.install_modes.as_ref());
-    let default_switches = m.installer_defaults.as_ref().and_then(|d| d.installer_switches.as_ref());
-
-    content.push_str("Installers:\n");
-
-    for inst in &m.installers {
-        content.push_str(&format!(
-            "- Architecture: {}\n",
-            format_yaml_scalar(&inst.architecture)
-        ));
-        // Only write per-installer fields if they differ from defaults
-        if let Some(ref installer_locale) = inst.installer_locale {
-            if !installer_locale.is_empty() && Some(installer_locale) != default_locale {
-                content.push_str(&format!(
-                    "  InstallerLocale: {}\n",
-                    format_yaml_scalar(installer_locale)
-                ));
-            }
-        }
-        let type_differs = default_type.map_or(true, |dt| !dt.eq_ignore_ascii_case(&inst.installer_type));
-        if type_differs {
-            content.push_str(&format!(
-                "  InstallerType: {}\n",
-                format_yaml_scalar(&inst.installer_type)
-            ));
-        }
-        content.push_str(&format!(
-            "  InstallerUrl: {}\n",
-            format_yaml_scalar(&inst.installer_url)
-        ));
-        content.push_str(&format!("  InstallerSha256: {}\n", inst.installer_sha256));
-
-        if let Some(ref nit) = inst.nested_installer_type {
-            if !nit.is_empty() {
-                content.push_str(&format!("  NestedInstallerType: {}\n", format_yaml_scalar(nit)));
-            }
-        }
-        if let Some(ref nif_list) = inst.nested_installer_files {
-            if !nif_list.is_empty() {
-                content.push_str("  NestedInstallerFiles:\n");
-                for nif in nif_list {
-                    content.push_str(&format!("  - RelativeFilePath: {}\n", format_yaml_scalar(&nif.relative_file_path)));
-                    if let Some(ref alias) = nif.portable_command_alias {
-                        if !alias.is_empty() {
-                            content.push_str(&format!("    PortableCommandAlias: {}\n", format_yaml_scalar(alias)));
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(ref scope) = inst.scope {
-            if !scope.is_empty() && Some(scope) != default_scope {
-                content.push_str(&format!("  Scope: {}\n", format_yaml_scalar(scope)));
-            }
-        }
-        if let Some(ref sig) = inst.signature_sha256 {
-            if !sig.is_empty() {
-                content.push_str(&format!("  SignatureSha256: {}\n", sig));
-            }
-        }
-        if let Some(ref pc) = inst.product_code {
-            if !pc.is_empty() {
-                content.push_str(&format!("  ProductCode: {}\n", format_yaml_scalar(pc)));
-            }
-        }
-        if let Some(ref ub) = inst.upgrade_behavior {
-            if !ub.is_empty() && Some(ub) != default_ub {
-                content.push_str(&format!(
-                    "  UpgradeBehavior: {}\n",
-                    format_yaml_scalar(ub)
-                ));
-            }
-        }
-        if let Some(ref er) = inst.elevation_requirement {
-            if !er.is_empty() && Some(er) != default_er {
-                content.push_str(&format!(
-                    "  ElevationRequirement: {}\n",
-                    format_yaml_scalar(er)
-                ));
-            }
-        }
-        if let Some(ref modes) = inst.install_modes {
-            if !modes.is_empty() && Some(modes) != default_modes {
-                content.push_str("  InstallModes:\n");
-                for mode in modes {
-                    content.push_str(&format!("    - {}\n", format_yaml_scalar(mode)));
-                }
-            }
-        }
-
-        // Only write per-installer switches if they differ from defaults
-        let has_default_switches = default_switches.is_some();
-        let inst_switches = &inst.installer_switches;
-        let switches_same_as_default = has_default_switches && inst_switches.as_ref().map_or(false, |s| {
-            let ds = default_switches.unwrap();
-            s.silent == ds.silent
-                && s.silent_with_progress == ds.silent_with_progress
-                && s.custom == ds.custom
-                && s.interactive == ds.interactive
-                && s.install_location == ds.install_location
-                && s.log == ds.log
-                && s.upgrade == ds.upgrade
-                && s.repair == ds.repair
-        });
-
-        if switches_same_as_default {
-            // Skip — already covered by defaults
-        } else {
-            let is_exe = inst.installer_type.eq_ignore_ascii_case("exe");
-            let no_default_switches = !has_default_switches;
-            let silent = inst
-                .installer_switches
-                .as_ref()
-                .and_then(|s| s.silent.as_ref())
-                .filter(|v| !v.is_empty())
-                .cloned()
-                .or_else(|| if is_exe && no_default_switches { Some("/S".to_string()) } else { None });
-            let silent_with_progress = inst
-                .installer_switches
-                .as_ref()
-                .and_then(|s| s.silent_with_progress.as_ref())
-                .filter(|v| !v.is_empty())
-                .cloned()
-                .or_else(|| if is_exe && no_default_switches { Some("/S".to_string()) } else { None });
-            let custom = inst
-                .installer_switches
-                .as_ref()
-                .and_then(|s| s.custom.as_ref())
-                .filter(|v| !v.is_empty())
-                .cloned();
-
-            let interactive = inst.installer_switches.as_ref().and_then(|s| s.interactive.as_ref()).filter(|v| !v.is_empty()).cloned();
-            let install_location = inst.installer_switches.as_ref().and_then(|s| s.install_location.as_ref()).filter(|v| !v.is_empty()).cloned();
-            let log = inst.installer_switches.as_ref().and_then(|s| s.log.as_ref()).filter(|v| !v.is_empty()).cloned();
-            let upgrade = inst.installer_switches.as_ref().and_then(|s| s.upgrade.as_ref()).filter(|v| !v.is_empty()).cloned();
-            let repair = inst.installer_switches.as_ref().and_then(|s| s.repair.as_ref()).filter(|v| !v.is_empty()).cloned();
-
-            if silent.is_some() || silent_with_progress.is_some() || custom.is_some()
-                || interactive.is_some() || install_location.is_some() || log.is_some()
-                || upgrade.is_some() || repair.is_some()
-            {
-                content.push_str("  InstallerSwitches:\n");
-            if let Some(v) = silent {
-                content.push_str(&format!("    Silent: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = silent_with_progress {
-                content.push_str(&format!(
-                    "    SilentWithProgress: {}\n",
-                    format_yaml_scalar(&v)
-                ));
-            }
-            if let Some(v) = interactive {
-                content.push_str(&format!("    Interactive: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = install_location {
-                content.push_str(&format!("    InstallLocation: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = log {
-                content.push_str(&format!("    Log: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = upgrade {
-                content.push_str(&format!("    Upgrade: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = custom {
-                content.push_str(&format!("    Custom: {}\n", format_yaml_scalar(&v)));
-            }
-            if let Some(v) = repair {
-                content.push_str(&format!("    Repair: {}\n", format_yaml_scalar(&v)));
-            }
-            }
-        }
-    }
-
-    content.push_str(&format_yaml_field("ManifestType", "installer"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!("{}.installer.yaml", m.package_identifier),
-        content,
-    }
+    yaml_file(m, "installer", ".installer", &out)
 }
 
-fn generate_locale_yaml(m: &ManifestData) -> YamlFile {
-    let l = &m.locale;
-    let mut content = schema_header("defaultLocale");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("PackageLocale", &l.package_locale));
-    content.push_str(&format_yaml_field("Publisher", &l.publisher));
-
-    content.push_str(&opt_field("PublisherUrl", &l.publisher_url));
-    content.push_str(&opt_field("PublisherSupportUrl", &l.publisher_support_url));
-    content.push_str(&opt_field("PrivacyUrl", &l.privacy_url));
-    content.push_str(&opt_field("Author", &l.author));
-    content.push_str(&format_yaml_field("PackageName", &l.package_name));
-    content.push_str(&opt_field("ReleaseDate", &l.release_date));
-    content.push_str(&opt_field("PackageUrl", &l.package_url));
-    content.push_str(&format_yaml_field("License", &l.license));
-    content.push_str(&opt_field("LicenseUrl", &l.license_url));
-    content.push_str(&opt_field("Copyright", &l.copyright));
-    content.push_str(&opt_field("CopyrightUrl", &l.copyright_url));
-    content.push_str(&format_yaml_field("ShortDescription", &l.short_description));
-    content.push_str(&opt_field("Description", &l.description));
-    content.push_str(&opt_field("Moniker", &l.moniker));
-
-    if let Some(ref tags) = l.tags {
-        if !tags.is_empty() {
-            content.push_str("Tags:\n");
-            for tag in tags {
-                content.push_str(&format!("- {}\n", format_yaml_scalar(tag)));
-            }
-        }
-    }
-
-    content.push_str(&opt_field("ReleaseNotes", &l.release_notes));
-    content.push_str(&opt_field("ReleaseNotesUrl", &l.release_notes_url));
-    content.push_str(&format_yaml_field("ManifestType", "defaultLocale"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!(
-            "{}.locale.{}.yaml",
-            m.package_identifier, l.package_locale
-        ),
-        content,
-    }
-}
-
-fn generate_additional_locale_yaml(m: &ManifestData, l: &LocaleData) -> YamlFile {
-    let mut content = schema_header("locale");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("PackageLocale", &l.package_locale));
-    content.push_str(&format_yaml_field("Publisher", &l.publisher));
-
-    content.push_str(&opt_field("PublisherUrl", &l.publisher_url));
-    content.push_str(&opt_field("PublisherSupportUrl", &l.publisher_support_url));
-    content.push_str(&opt_field("PrivacyUrl", &l.privacy_url));
-    content.push_str(&opt_field("Author", &l.author));
-    content.push_str(&format_yaml_field("PackageName", &l.package_name));
-    content.push_str(&opt_field("ReleaseDate", &l.release_date));
-    content.push_str(&opt_field("PackageUrl", &l.package_url));
-    content.push_str(&format_yaml_field("License", &l.license));
-    content.push_str(&opt_field("LicenseUrl", &l.license_url));
-    content.push_str(&opt_field("Copyright", &l.copyright));
-    content.push_str(&opt_field("CopyrightUrl", &l.copyright_url));
-    content.push_str(&format_yaml_field("ShortDescription", &l.short_description));
-    content.push_str(&opt_field("Description", &l.description));
-
-    if let Some(ref tags) = l.tags {
-        if !tags.is_empty() {
-            content.push_str("Tags:\n");
-            for tag in tags {
-                content.push_str(&format!("- {}\n", format_yaml_scalar(tag)));
-            }
-        }
-    }
-
-    content.push_str(&opt_field("ReleaseNotes", &l.release_notes));
-    content.push_str(&opt_field("ReleaseNotesUrl", &l.release_notes_url));
-    content.push_str(&format_yaml_field("ManifestType", "locale"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!(
-            "{}.locale.{}.yaml",
-            m.package_identifier, l.package_locale
-        ),
-        content,
-    }
-}
-
-pub fn generate_yaml(manifest: &ManifestData) -> Vec<YamlFile> {
-    let mut files = vec![
-        generate_version_yaml(manifest),
-        generate_installer_yaml(manifest),
-        generate_locale_yaml(manifest),
+/// `kind` is `defaultLocale` or `locale`.
+fn generate_locale_yaml(m: &ManifestData, l: &LocaleData, kind: &str) -> YamlFile {
+    let is_default = kind == "defaultLocale";
+    // Only the default locale has to have these texts: the others inherit them from there.
+    let required = |key, value: &str| match is_default || !value.trim().is_empty() {
+        true => format_yaml_field(key, value),
+        false => String::new(),
+    };
+    let fields = [
+        format_yaml_field("PackageLocale", &l.package_locale),
+        required("Publisher", &l.publisher),
+        opt_field("PublisherUrl", &l.publisher_url),
+        opt_field("PublisherSupportUrl", &l.publisher_support_url),
+        opt_field("PrivacyUrl", &l.privacy_url),
+        opt_field("Author", &l.author),
+        required("PackageName", &l.package_name),
+        opt_field("ReleaseDate", &l.release_date),
+        opt_field("PackageUrl", &l.package_url),
+        required("License", &l.license),
+        opt_field("LicenseUrl", &l.license_url),
+        opt_field("Copyright", &l.copyright),
+        opt_field("CopyrightUrl", &l.copyright_url),
+        required("ShortDescription", &l.short_description),
+        opt_field("Description", &l.description),
+        if is_default { opt_field("Moniker", &l.moniker) } else { String::new() },
+        list("", "Tags", &l.tags),
+        opt_field("ReleaseNotes", &l.release_notes),
+        opt_field("ReleaseNotesUrl", &l.release_notes_url),
+        l.carried_fields.as_ref().map(LocaleFields::to_yaml).unwrap_or_default(),
     ];
+    yaml_file(m, kind, &format!(".locale.{}", l.package_locale), &fields.concat())
+}
 
-    if let Some(ref locales) = manifest.additional_locales {
-        for locale in locales {
-            files.push(generate_additional_locale_yaml(manifest, locale));
-        }
+pub fn generate_yaml(m: &ManifestData) -> Vec<YamlFile> {
+    let mut files = vec![
+        yaml_file(m, "version", "", &format_yaml_field("DefaultLocale", &m.default_locale)),
+        generate_installer_yaml(m),
+        generate_locale_yaml(m, &m.locale, "defaultLocale"),
+    ];
+    files.extend(m.additional_locales.iter().flatten().map(|locale| generate_locale_yaml(m, locale, "locale")));
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(defaults: &str, installers: &str) -> ManifestData {
+        let json = format!(
+            r#"{{"packageIdentifier":"A.B","packageVersion":"1","defaultLocale":"en-US","minimumOSVersion":"10.0.0.0",
+                "installerDefaults":{defaults},"installers":[{installers}],
+                "locale":{{"packageLocale":"en-US","publisher":"A","packageName":"B","license":"MIT","shortDescription":"C"}}}}"#
+        );
+        serde_json::from_str(&json).unwrap()
     }
 
-    files
+    fn installer(installer_type: &str, extra: &str) -> String {
+        format!(
+            r#"{{"architecture":"x64","installerType":"{installer_type}","installerUrl":"https://e.com/a","installerSha256":"0"{extra}}}"#
+        )
+    }
+
+    fn body(m: &ManifestData) -> String {
+        let yaml = generate_installer_yaml(m).content;
+        let start = yaml.find("MinimumOSVersion").unwrap();
+        yaml[start..yaml.find("ManifestType").unwrap()].to_string()
+    }
+
+    #[test]
+    fn arguments_are_written_exactly_as_shown() {
+        let entry = installer(
+            "inno",
+            r#","scope":"user","installerSwitches":{"silent":"/SP- /VERYSILENT","silentWithProgress":"","custom":"/CURRENTUSER"},
+               "scopeSwitches":{"user":"/CURRENTUSER","machine":"/ALLUSERS"},"switchNote":"guessed""#,
+        );
+        assert_eq!(
+            body(&manifest("null", &entry)),
+            "MinimumOSVersion: 10.0.0.0\nInstallers:\n- Architecture: x64\n  InstallerType: inno\n  InstallerUrl: https://e.com/a\n  InstallerSha256: 0\n  Scope: user\n  InstallerSwitches:\n    Silent: /SP- /VERYSILENT\n    Custom: /CURRENTUSER\n"
+        );
+        // Nothing is added behind the user's back.
+        assert!(!body(&manifest("null", &installer("exe", ""))).contains("/S"));
+    }
+
+    #[test]
+    fn shared_values_stay_at_the_top_only_when_every_installer_has_its_own() {
+        let defaults = r#"{"scope":"machine","installerSwitches":{"silent":"/q","custom":"/x"}}"#;
+        let same = installer("exe", r#","scope":"machine","installerSwitches":{"silent":"/q","custom":"/x"}"#);
+        let yaml = body(&manifest(defaults, &same));
+        assert!(yaml.contains("\nScope: machine\nInstallerSwitches:\n  Silent: /q\n  Custom: /x\nInstallers:"), "{yaml}");
+        assert!(!yaml.contains("  Scope") && !yaml.contains("    Silent"), "{yaml}");
+
+        // Scope and Custom were cleared for one installer: it must not inherit them again.
+        let cleared = installer("exe", r#","installerSwitches":{"silent":"/q"}"#);
+        let yaml = body(&manifest(defaults, &format!("{same},{cleared}")));
+        assert!(!yaml.contains("\nScope") && !yaml.contains("\nInstallerSwitches"), "{yaml}");
+        assert_eq!(yaml.matches("  Scope: machine").count(), 1, "{yaml}");
+        assert_eq!(yaml.matches("    Silent: /q").count(), 2, "{yaml}");
+        assert_eq!(yaml.matches("    Custom: /x").count(), 1, "{yaml}");
+    }
 }

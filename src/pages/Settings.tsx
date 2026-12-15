@@ -3,7 +3,7 @@ import { useManifestStore } from "@/stores/manifest-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useSettingsStore } from "@/stores/settings-store";
-import type { EphemeralTimeout } from "@/stores/settings-store";
+import type { EphemeralTimeout, LanguageSetting } from "@/stores/settings-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useT } from "@/lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
@@ -61,7 +61,7 @@ export function Settings() {
   const setStep = useManifestStore((s) => s.setStep);
   const {
     activeSessionToken, savedSessionUser, savedSessionAvatar,
-    hasSavedSession, clearSession,
+    hasSavedSession, signOut,
   } = useAuthSessionStore();
   const { submissions, recentPackageIds, clearHistory } = useHistoryStore();
   const {
@@ -85,23 +85,22 @@ export function Settings() {
   const isConnected = !!activeSessionToken && !!savedSessionUser;
 
   const handleDisconnect = async () => {
-    await invoke("clear_github_token").catch(() => {});
-    clearSession();
+    await signOut();
     setConfirmDisconnect(false);
-    addToast(t("settings.disconnect"), "info");
+    addToast(t("session.disconnected"), "info");
   };
 
   const handleClearHistory = () => {
     clearHistory();
     setConfirmClearHistory(false);
-    addToast(t("settings.clear"), "info");
+    addToast(t("settings.historyCleared"), "info");
   };
 
   const handleOpenAuditLog = async () => {
     try {
       await invoke("open_audit_log_folder");
     } catch {
-      addToast("Cannot open audit log.", "error");
+      addToast(t("settings.auditLogFailed"), "error");
     }
   };
 
@@ -165,9 +164,8 @@ export function Settings() {
           <Toggle checked={neverSaveSession} onChange={async (val) => {
             setNeverSaveSession(val);
             if (val && hasSavedSession) {
-              await invoke("clear_github_token").catch(() => {});
-              clearSession();
-              addToast(t("settings.disconnect"), "info");
+              await signOut();
+              addToast(t("session.disconnected"), "info");
             }
           }} />
         </Row>
@@ -214,11 +212,13 @@ export function Settings() {
         <Row label={t("settings.language")} description={t("settings.languageDesc")}>
           <select
             value={language}
-            onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "zh-Hans" | "zh-Hant")}
+            onChange={(e) => setLanguage(e.target.value as LanguageSetting)}
             className="h-7 rounded-md border border-border bg-background/50 px-2 text-[11px] font-medium focus:border-primary/50 focus:outline-none"
           >
+            <option value="system">{t("settings.languageSystem")}</option>
             <option value="en">English</option>
             <option value="fr">Français</option>
+            <option value="ja">日本語</option>
             <option value="zh-Hans">简体中文</option>
             <option value="zh-Hant">繁體中文</option>
           </select>

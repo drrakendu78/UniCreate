@@ -5,6 +5,7 @@ import { useToastStore } from "@/stores/toast-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 import type { ExistingManifest, PrLiveStatus } from "@/lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
@@ -14,12 +15,6 @@ import {
 } from "lucide-react";
 import logoTextDarkUrl from "@/assets/logo-text.png";
 import logoTextLightUrl from "@/assets/logo-text-light.png";
-
-function parseWingetPkgsUrl(url: string): string | null {
-  const match = url.match(/winget-pkgs\/(?:tree|blob)\/\w+\/manifests\/\w\/([^/]+)\/([^/]+)/);
-  if (match) return `${match[1]}.${match[2]}`;
-  return null;
-}
 
 export function Home() {
   const { setStep, setIsUpdate, applyExistingManifest, reset } = useManifestStore();
@@ -33,93 +28,69 @@ export function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ExistingManifest | null>(null);
+  /** The packages of a URL that leads to several. */
+  const [choices, setChoices] = useState<string[]>([]);
   const [prStatuses, setPrStatuses] = useState<Record<string, PrLiveStatus>>({});
   const [isStatusRefreshing, setIsStatusRefreshing] = useState(false);
-  const statusRefreshRef = useRef(false);
+  const typedRef = useRef("");
   const [mergedPackageIds, setMergedPackageIds] = useState<string[]>([]);
   const [loadingMerged, setLoadingMerged] = useState(false);
 
-  const refreshPrStatuses = async () => {
-    if (!activeSessionToken) {
-      setPrStatuses({});
-      return;
-    }
-
-    const visible = submissions.slice(0, maxRecent);
-    if (!visible.length) {
-      setPrStatuses({});
-      return;
-    }
-    if (statusRefreshRef.current) return;
-
-    statusRefreshRef.current = true;
-    setIsStatusRefreshing(true);
-    try {
-      const statuses = await invoke<PrLiveStatus[]>("fetch_pr_statuses", {
-        prUrls: visible.map((entry) => entry.prUrl),
-        token: activeSessionToken,
-      });
-      const next: Record<string, PrLiveStatus> = {};
-      for (const status of statuses) {
-        next[status.prUrl] = status;
-      }
-      setPrStatuses(next);
-    } catch {
-      // keep the list usable even if live status refresh fails
-    } finally {
-      statusRefreshRef.current = false;
-      setIsStatusRefreshing(false);
-    }
-  };
-
   useEffect(() => {
-    if (!activeSessionToken) {
+    const prUrls = submissions.slice(0, maxRecent).map((entry) => entry.prUrl);
+    if (!activeSessionToken || !prUrls.length) {
       setPrStatuses({});
+      setIsStatusRefreshing(false);
       return;
     }
-    if (!submissions.length) {
-      setPrStatuses({});
-      return;
-    }
-
-    void refreshPrStatuses();
-    const timer = setInterval(() => {
-      void refreshPrStatuses();
-    }, 30000);
-
-    return () => clearInterval(timer);
-  }, [activeSessionToken, submissions]);
+    let cancelled = false;
+    let running = false;
+    const refresh = async () => {
+      if (running) return;
+      running = true;
+      setIsStatusRefreshing(true);
+      const statuses = await invoke<PrLiveStatus[]>("fetch_pr_statuses", { prUrls, token: activeSessionToken }).catch(() => null);
+      running = false;
+      if (cancelled) return;
+      setIsStatusRefreshing(false);
+      // The list stays usable when the refresh fails.
+      if (statuses) setPrStatuses(Object.fromEntries(statuses.map((status) => [status.prUrl, status])));
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [activeSessionToken, submissions, maxRecent]);
 
   const bb = "rounded-full border px-1.5 py-0.5 text-[9px] font-semibold";
   const bn = `${bb} border-border bg-muted/40 text-muted-foreground`;
 
   const statusBadges: Record<string, { label: string; className: string }> = {
-    merged: { label: "Merged", className: `${bb} border-emerald-500/25 bg-emerald-500/10 text-emerald-500` },
-    open:   { label: "Open",   className: `${bb} border-primary/25 bg-primary/10 text-primary` },
-    closed: { label: "Closed", className: `${bb} border-destructive/25 bg-destructive/10 text-destructive` },
+    merged: { label: t("pr.merged"), className: `${bb} border-emerald-500/25 bg-emerald-500/10 text-emerald-500` },
+    open:   { label: t("pr.open"),   className: `${bb} border-primary/25 bg-primary/10 text-primary` },
+    closed: { label: t("pr.closed"), className: `${bb} border-destructive/25 bg-destructive/10 text-destructive` },
   };
 
   const mergeableBadges: Record<string, { label: string; className: string }> = {
-    clean:    { label: "Ready",          className: `${bb} border-emerald-500/25 bg-emerald-500/10 text-emerald-500` },
-    blocked:  { label: "Pending review", className: `${bb} border-sky-500/25 bg-sky-500/10 text-sky-400` },
-    behind:   { label: "Behind",         className: `${bb} border-yellow-500/25 bg-yellow-500/10 text-yellow-400` },
-    draft:    { label: "Draft",          className: `${bb} border-violet-500/25 bg-violet-500/10 text-violet-400` },
-    dirty:    { label: "Conflicts",      className: `${bb} border-red-500/25 bg-red-500/10 text-red-400` },
-    unstable: { label: "Checks failing", className: `${bb} border-orange-500/25 bg-orange-500/10 text-orange-400` },
+    clean:    { label: t("pr.ready"),          className: `${bb} border-emerald-500/25 bg-emerald-500/10 text-emerald-500` },
+    blocked:  { label: t("pr.pendingReview"), className: `${bb} border-sky-500/25 bg-sky-500/10 text-sky-400` },
+    behind:   { label: t("pr.behind"),         className: `${bb} border-yellow-500/25 bg-yellow-500/10 text-yellow-400` },
+    draft:    { label: t("pr.draft"),          className: `${bb} border-violet-500/25 bg-violet-500/10 text-violet-400` },
+    dirty:    { label: t("pr.conflicts"),      className: `${bb} border-red-500/25 bg-red-500/10 text-red-400` },
+    unstable: { label: t("pr.checksFailing"), className: `${bb} border-orange-500/25 bg-orange-500/10 text-orange-400` },
   };
 
   const getPrStatusUi = (status: PrLiveStatus | undefined) => {
-    if (!status) return { label: "Checking...", className: bn };
-    return statusBadges[status.status] ?? { label: "Unknown", className: bn };
+    if (!status) return { label: t("pr.checking"), className: bn };
+    return statusBadges[status.status] ?? { label: t("pr.unknown"), className: bn };
   };
 
   const getPrMergeableUi = (status: PrLiveStatus | undefined) => {
     if (!status || status.status !== "open") return null;
     const state = (status.mergeableState || "").toLowerCase();
-    if (!state || state === "unknown") return { label: "Syncing", title: "GitHub is still computing mergeability", className: bn };
+    if (!state || state === "unknown") return { label: t("pr.syncing"), title: t("pr.syncingHint"), className: bn };
     const entry = mergeableBadges[state];
-    if (!entry) return { label: state, title: `Mergeable state: ${state}`, className: bn };
-    return { label: entry.label, title: `Mergeable state: ${state}`, className: entry.className };
+    if (!entry) return { label: state, title: t("pr.mergeableState", { state }), className: bn };
+    return { label: entry.label, title: t("pr.mergeableState", { state }), className: entry.className };
   };
 
   // Fetch merged PRs from GitHub when entering update mode
@@ -132,16 +103,8 @@ export function Home() {
     const fetchMerged = async () => {
       setLoadingMerged(true);
       try {
-        const prs = await invoke<{ pr_url: string; title: string; created_at: string; user_login: string }[]>(
-          "fetch_unicreate_recent_prs", { token: activeSessionToken, limit: 20 }
-        );
-        if (cancelled) return;
-        const ids = new Set<string>();
-        for (const pr of prs) {
-          const match = pr.title.match(/^New (?:version|package):\s+(.+?)\s+version\s+.+$/i);
-          if (match?.[1]) ids.add(match[1].trim());
-        }
-        setMergedPackageIds([...ids]);
+        const ids = await invoke<string[]>("fetch_recent_package_ids", { token: activeSessionToken, limit: 20 });
+        if (!cancelled) setMergedPackageIds(ids);
       } catch {
         if (!cancelled) setMergedPackageIds([]);
       } finally {
@@ -159,28 +122,37 @@ export function Home() {
   };
 
   const handleInputChange = (value: string) => {
+    typedRef.current = value;
     setPackageId(value);
     setFound(null);
+    setChoices([]);
     setError(null);
-    if (value.includes("winget-pkgs")) {
-      const parsed = parseWingetPkgsUrl(value);
-      if (parsed) {
-        setPackageId(parsed);
-        addToast(`Detected: ${parsed}`, "info");
-      }
-    }
   };
 
-  const searchPackage = async (id: string) => {
-    if (!id.trim()) return;
+  /** `query` is an identifier, or a URL that leads to one or several packages. */
+  const searchPackage = async (query: string) => {
+    if (!query.trim()) return;
+    typedRef.current = query;
     setLoading(true);
     setError(null);
     setFound(null);
+    setChoices([]);
+    const token = activeSessionToken ?? null;
+    // The text may have been changed while the search was running.
+    const outdated = () => typedRef.current !== query;
     try {
-      const existing = await invoke<ExistingManifest>("fetch_existing_manifest", { packageId: id.trim(), token: activeSessionToken ?? null });
+      const ids = await invoke<string[]>("find_packages", { query, token });
+      if (outdated()) return;
+      if (ids.length > 1) { setChoices(ids); return; }
+      const [id] = ids;
+      if (id !== query.trim()) addToast(t("home.detected", { id }), "info");
+      const existing = await invoke<ExistingManifest>("fetch_existing_manifest", { packageId: id, token });
+      if (outdated()) return;
+      typedRef.current = id;
+      setPackageId(id);
       setFound(existing);
     } catch (e) {
-      setError(String(e));
+      if (!outdated()) setError(errorText(e));
     } finally {
       setLoading(false);
     }
@@ -193,12 +165,17 @@ export function Home() {
     searchPackage(id);
   };
 
-  const handleUpdate = () => {
+  const handleUpdate = async () => {
     if (!found) return;
     reset();
     setIsUpdate(true);
-    applyExistingManifest(found);
-    setStep("installer");
+    try {
+      await applyExistingManifest(found);
+      setStep("installer");
+    } catch (e) {
+      setIsUpdate(false);
+      setError(errorText(e));
+    }
   };
 
   if (mode === "update") {
@@ -260,6 +237,20 @@ export function Home() {
             {loading ? (<><Loader2 className="h-3.5 w-3.5 animate-spin" />{t("home.searching")}</>) : (<><Search className="h-3.5 w-3.5" />{t("home.search")}</>)}
           </button>
 
+          {choices.length > 0 && (
+            <div className="space-y-1.5 animate-fade-in">
+              <span className="text-[11px] font-medium text-muted-foreground">{t("home.choosePackage")}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {choices.map((id) => (
+                  <button key={id} onClick={() => handleQuickSelect(id)}
+                    className="rounded-md border border-border bg-background/50 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-all hover:border-primary/30 hover:text-foreground">
+                    {id}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="flex items-start gap-2.5 rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 animate-fade-in">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 text-destructive shrink-0" />
@@ -277,10 +268,10 @@ export function Home() {
                 {[
                   { label: t("home.package"), value: found.packageIdentifier },
                   { label: t("home.latestVersion"), value: found.latestVersion },
-                  { label: t("home.publisher"), value: found.publisher },
-                  { label: t("home.name"), value: found.packageName },
-                  { label: t("home.license"), value: found.license },
-                  { label: t("home.locale"), value: found.packageLocale },
+                  { label: t("home.publisher"), value: found.locale.publisher },
+                  { label: t("home.name"), value: found.locale.packageName },
+                  { label: t("home.license"), value: found.locale.license },
+                  { label: t("home.locale"), value: found.locale.packageLocale },
                 ].map((item) => (
                   <div key={item.label} className="flex items-center gap-2 rounded-md bg-background/30 px-3 py-1.5">
                     <span className="text-[11px] text-muted-foreground">{item.label}</span>
@@ -352,7 +343,7 @@ export function Home() {
           <div className="flex min-w-0 shrink-0 items-center gap-1.5">
             {activeSessionToken && (
               <span
-                title={isStatusRefreshing ? "Refreshing PR status" : "PR status live"}
+                title={isStatusRefreshing ? t("home.statusRefreshing") : t("home.statusLive")}
                 className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 px-1.5 py-0.5 text-[9px] text-muted-foreground/80"
               >
                 <span
@@ -410,7 +401,7 @@ export function Home() {
                               title={prStatus.mergeableState || undefined}
                               className="rounded-full border border-red-500/25 bg-red-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-red-400"
                             >
-                              Needs action
+                              {t("pr.needsAction")}
                             </span>
                           )}
                         </>
@@ -425,7 +416,7 @@ export function Home() {
                       event.stopPropagation();
                       removeSubmission(sub.prUrl);
                     }}
-                    title="Remove from history"
+                    title={t("home.removeFromHistory")}
                     className="rounded-md p-1 text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive"
                   >
                     <Trash2 className="h-3 w-3" />

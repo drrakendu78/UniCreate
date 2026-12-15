@@ -1,5 +1,6 @@
 import { useManifestStore } from "@/stores/manifest-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
+import { useManifestCheck } from "@/hooks/use-manifest-check";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ArrowRight, ChevronDown, X, Globe, Check, AlertCircle, Plus, Trash2, Languages } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
@@ -28,8 +29,9 @@ function Field({ label, required, value, onChange, placeholder, multiline, hint,
   label: string; required?: boolean; value: string; onChange: (val: string) => void;
   placeholder?: string; multiline?: boolean; hint?: string; error?: string; suffix?: React.ReactNode; maxLength?: number;
 }) {
+  const t = useT();
   const overLimit = maxLength !== undefined && value.length > maxLength;
-  const displayError = error || (overLimit ? `Max ${maxLength} characters` : undefined);
+  const displayError = error || (overLimit ? t("metadata.maxChars", { n: maxLength }) : undefined);
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
@@ -59,6 +61,7 @@ function Field({ label, required, value, onChange, placeholder, multiline, hint,
 }
 
 function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+  const t = useT();
   const [input, setInput] = useState("");
   const atLimit = value.length >= 16;
   const addTag = () => {
@@ -68,7 +71,7 @@ function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: stri
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <label className="text-[12px] font-medium text-foreground/70">Tags</label>
+        <label className="text-[12px] font-medium text-foreground/70">{t("metadata.tags")}</label>
         {value.length > 0 && (
           <span className={cn("text-[10px] tabular-nums", atLimit ? "text-destructive" : "text-muted-foreground/50")}>{value.length}/16</span>
         )}
@@ -79,13 +82,13 @@ function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: stri
             <span key={tag} className={cn("flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium",
               tag.length > 40 ? "bg-destructive/10 text-destructive" : "bg-primary/8 text-primary/80")}>
               {tag}
-              <button onClick={() => onChange(value.filter((t) => t !== tag))} className="hover:text-destructive"><X className="h-2.5 w-2.5" /></button>
+              <button onClick={() => onChange(value.filter((other) => other !== tag))} className="hover:text-destructive"><X className="h-2.5 w-2.5" /></button>
             </span>
           ))}
         </div>
       )}
       <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addTag())}
-        disabled={atLimit} placeholder={atLimit ? "Maximum 16 tags reached" : "Type and press Enter (max 40 chars)..."}
+        disabled={atLimit} placeholder={atLimit ? t("metadata.tagsFull") : t("metadata.tagsPlaceholder")}
         className={cn("h-8 w-full rounded-lg border border-border bg-background/50 px-3 text-[12px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all",
           "disabled:cursor-not-allowed disabled:opacity-40")} />
     </div>
@@ -102,10 +105,13 @@ export function StepMetadata() {
 
   const [idStatus, setIdStatus] = useState<"idle" | "checking" | "exists" | "available" | "invalid">("idle");
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
-  const idFormatValid = /^[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+$/.test(manifest.packageIdentifier);
+  const check = useManifestCheck();
+  const checkedId = check?.packageIdentifier ?? "";
+  const idFormatValid = check?.packageIdValid ?? false;
+  const isValid = check?.metadataComplete ?? false;
 
   useEffect(() => {
-    const id = manifest.packageIdentifier;
+    const id = checkedId;
     if (!id || !idFormatValid) { setIdStatus(id && !idFormatValid ? "invalid" : "idle"); return; }
     setIdStatus("checking");
     clearTimeout(debounceRef.current);
@@ -116,24 +122,15 @@ export function StepMetadata() {
       } catch { setIdStatus("idle"); }
     }, 800);
     return () => clearTimeout(debounceRef.current);
-  }, [manifest.packageIdentifier, idFormatValid, activeSessionToken]);
+  }, [checkedId, idFormatValid, activeSessionToken]);
 
   const idSuffix = (() => {
     if (idStatus === "checking") return <div className="h-3 w-3 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />;
     if (idStatus === "exists") return <Check className="h-3.5 w-3.5 text-emerald-500" />;
-    if (idStatus === "available") return <span className="text-[10px] font-medium text-blue-400">NEW</span>;
+    if (idStatus === "available") return <span className="text-[10px] font-medium text-blue-400">{t("metadata.newBadge")}</span>;
     if (idStatus === "invalid") return <AlertCircle className="h-3.5 w-3.5 text-destructive/60" />;
     return null;
   })();
-
-  const isValid = manifest.packageIdentifier.includes(".") && idFormatValid &&
-    manifest.packageVersion.trim() !== "" && locale.publisher.trim() !== "" &&
-    locale.packageName.trim() !== "" && locale.license.trim() !== "" && locale.shortDescription.trim() !== "" &&
-    locale.publisher.length <= 256 && locale.packageName.length <= 256 &&
-    locale.license.length <= 512 && locale.shortDescription.length <= 256 &&
-    (locale.description || "").length <= 10000 && (locale.author || "").length <= 256 &&
-    (locale.moniker || "").length <= 40 && (locale.tags || []).length <= 16 &&
-    (locale.tags || []).every((t) => t.length <= 40);
 
   const handleAddLocale = () => {
     const used = [locale.packageLocale, ...(manifest.additionalLocales || []).map((l) => l.packageLocale)];
@@ -171,14 +168,14 @@ export function StepMetadata() {
       </section>
 
       <section className="space-y-3 rounded-xl border border-border bg-card/50 p-5">
-        <h3 className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">Required</h3>
+        <h3 className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("metadata.required")}</h3>
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t("metadata.publisher")} required value={locale.publisher} onChange={(v) => setLocale({ publisher: v })} placeholder="Company or author name" maxLength={256} />
-          <Field label={t("metadata.packageName")} required value={locale.packageName} onChange={(v) => setLocale({ packageName: v })} placeholder="My Application" maxLength={256} />
+          <Field label={t("metadata.publisher")} required value={locale.publisher} onChange={(v) => setLocale({ publisher: v })} placeholder={t("metadata.publisherPlaceholder")} maxLength={256} />
+          <Field label={t("metadata.packageName")} required value={locale.packageName} onChange={(v) => setLocale({ packageName: v })} placeholder={t("metadata.packageNamePlaceholder")} maxLength={256} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label={t("metadata.license")} required value={locale.license} onChange={(v) => setLocale({ license: v })} placeholder="MIT" maxLength={512} />
-          <Field label={t("metadata.shortDescription")} required value={locale.shortDescription} onChange={(v) => setLocale({ shortDescription: v })} placeholder="A brief description" maxLength={256} />
+          <Field label={t("metadata.shortDescription")} required value={locale.shortDescription} onChange={(v) => setLocale({ shortDescription: v })} placeholder={t("metadata.shortDescriptionPlaceholder")} maxLength={256} />
         </div>
       </section>
 
@@ -189,7 +186,7 @@ export function StepMetadata() {
         </button>
         {showOptional && (
           <div className="space-y-3 border-t border-border px-5 py-4 animate-fade-in">
-            <Field label={t("metadata.description")} value={locale.description || ""} onChange={(v) => setLocale({ description: v })} placeholder="A longer description..." multiline maxLength={10000} />
+            <Field label={t("metadata.description")} value={locale.description || ""} onChange={(v) => setLocale({ description: v })} placeholder={t("metadata.descriptionPlaceholder")} multiline maxLength={10000} />
             <div className="grid grid-cols-2 gap-3">
               <Field label={t("metadata.publisherUrl")} value={locale.publisherUrl || ""} onChange={(v) => setLocale({ publisherUrl: v })} placeholder="https://..." />
               <Field label={t("metadata.publisherSupportUrl")} value={locale.publisherSupportUrl || ""} onChange={(v) => setLocale({ publisherSupportUrl: v })} placeholder="https://..." />
@@ -199,11 +196,11 @@ export function StepMetadata() {
               <Field label={t("metadata.copyright")} value={locale.copyright || ""} onChange={(v) => setLocale({ copyright: v })} placeholder="Copyright (c) ..." />
               <Field label={t("metadata.copyrightUrl")} value={locale.copyrightUrl || ""} onChange={(v) => setLocale({ copyrightUrl: v })} placeholder="https://..." />
               <Field label={t("metadata.author")} value={locale.author || ""} onChange={(v) => setLocale({ author: v })} maxLength={256} />
-              <Field label={t("metadata.moniker")} value={locale.moniker || ""} onChange={(v) => setLocale({ moniker: v })} placeholder="Short alias (e.g. vscode)" maxLength={40} />
+              <Field label={t("metadata.moniker")} value={locale.moniker || ""} onChange={(v) => setLocale({ moniker: v })} placeholder={t("metadata.monikerPlaceholder")} maxLength={40} />
             </div>
-            <Field label={t("metadata.releaseNotes")} value={locale.releaseNotes || ""} onChange={(v) => setLocale({ releaseNotes: v })} placeholder="What's new..." multiline />
+            <Field label={t("metadata.releaseNotes")} value={locale.releaseNotes || ""} onChange={(v) => setLocale({ releaseNotes: v })} placeholder={t("metadata.releaseNotesPlaceholder")} multiline />
             <Field label={t("metadata.releaseNotesUrl")} value={locale.releaseNotesUrl || ""} onChange={(v) => setLocale({ releaseNotesUrl: v })} placeholder="https://..." />
-            <Field label="Release Date" value={locale.releaseDate || ""} onChange={(v) => setLocale({ releaseDate: v })} placeholder="YYYY-MM-DD (auto from GitHub release)" />
+            <Field label={t("metadata.releaseDate")} value={locale.releaseDate || ""} onChange={(v) => setLocale({ releaseDate: v })} placeholder={t("metadata.releaseDatePlaceholder")} />
             <TagsInput value={locale.tags || []} onChange={(tags) => setLocale({ tags })} />
           </div>
         )}
@@ -235,12 +232,12 @@ export function StepMetadata() {
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <Field label="Package Name" required value={loc.packageName} onChange={(v) => updateAdditionalLocale(idx, { packageName: v })} placeholder="Translated name" />
-                    <Field label="Publisher" required value={loc.publisher} onChange={(v) => updateAdditionalLocale(idx, { publisher: v })} placeholder="Publisher" />
-                    <Field label="License" required value={loc.license} onChange={(v) => updateAdditionalLocale(idx, { license: v })} placeholder="MIT" />
-                    <Field label="Short Description" required value={loc.shortDescription} onChange={(v) => updateAdditionalLocale(idx, { shortDescription: v })} placeholder="Translated description" />
+                    <Field label={t("metadata.packageName")} required value={loc.packageName} onChange={(v) => updateAdditionalLocale(idx, { packageName: v })} placeholder={t("metadata.translatedName")} />
+                    <Field label={t("metadata.publisher")} required value={loc.publisher} onChange={(v) => updateAdditionalLocale(idx, { publisher: v })} placeholder={t("metadata.publisherPlaceholder")} />
+                    <Field label={t("metadata.license")} required value={loc.license} onChange={(v) => updateAdditionalLocale(idx, { license: v })} placeholder="MIT" />
+                    <Field label={t("metadata.shortDescription")} required value={loc.shortDescription} onChange={(v) => updateAdditionalLocale(idx, { shortDescription: v })} placeholder={t("metadata.translatedShortDescription")} />
                   </div>
-                  <Field label="Description" value={loc.description || ""} onChange={(v) => updateAdditionalLocale(idx, { description: v })} placeholder="Translated long description..." multiline />
+                  <Field label={t("metadata.description")} value={loc.description || ""} onChange={(v) => updateAdditionalLocale(idx, { description: v })} placeholder={t("metadata.translatedDescription")} multiline />
                 </div>
               );
             })}

@@ -1,0 +1,29 @@
+[package]
+name = "unicreate-updater"
+version = "1.1.0"
+description = "UniCreate silent updater (runs without a window)"
+authors = ["Drrakendu78"]
+edition = "2021"
+
+[build-dependencies]
+# Links the Visual C++ runtime into the executable (as Tauri does for the app), so the
+# updater does not need VCRUNTIME140.dll to be installed.
+static_vcruntime = "2"
+
+[dependencies]
+reqwest = { version = "0.13", features = ["stream"] }
+tokio = { version = "1", features = ["rt", "time", "fs", "io-util"] }
+futures-util = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
