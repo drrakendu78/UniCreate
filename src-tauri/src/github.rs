@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 
 use crate::carried_fields::{InstallerFields, LocaleFields};
-use crate::hash::{detect_architecture, detect_installer_type, safe_name};
+use crate::hash::{detect_installer_type, safe_name};
 use crate::submission::{self, Confirmations};
 use crate::winget_version;
 use crate::yaml_generator::{InstallerDefaults, InstallerSwitches, LocaleData, YamlFile};
@@ -295,9 +295,6 @@ pub async fn fetch_user_repos(token: &str, limit: u32) -> Result<Vec<UserRepoInf
 pub struct ReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
-    /// What the file name says.
-    pub detected_type: String,
-    pub detected_arch: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -313,20 +310,19 @@ pub async fn fetch_repo_releases(owner: &str, repo: &str, count: u32) -> Result<
     validate_github_name(repo, "repo")?;
     let url = format!("{API}/repos/{owner}/{repo}/releases?per_page={}", count.clamp(1, 5));
     let releases: Vec<GitHubRelease> = get(&url, None).await?;
-    let installer = |asset: GitHubReleaseAsset| {
-        Some(ReleaseAssetInfo {
-            detected_type: detect_installer_type(&asset.name)
-                .filter(|_| is_github_download(&asset.browser_download_url))?,
-            detected_arch: detect_architecture(&asset.name),
-            name: asset.name,
-            download_url: asset.browser_download_url,
-        })
+    let is_installer = |asset: &GitHubReleaseAsset| {
+        detect_installer_type(&asset.name).is_some() && is_github_download(&asset.browser_download_url)
     };
     Ok(releases
         .into_iter()
         .map(|release| RepoReleaseInfo {
             tag: release.tag_name,
-            assets: release.assets.into_iter().filter_map(installer).collect(),
+            assets: release
+                .assets
+                .into_iter()
+                .filter(is_installer)
+                .map(|asset| ReleaseAssetInfo { name: asset.name, download_url: asset.browser_download_url })
+                .collect(),
         })
         .filter(|release| !release.assets.is_empty())
         .collect())

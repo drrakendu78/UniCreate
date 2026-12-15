@@ -70,6 +70,12 @@ async fn analyze_installer(
     Ok(AnalyzedInstaller { entry, metadata })
 }
 
+/// For the form, while the URL is entered.
+#[tauri::command]
+fn kind_in_url(url: String) -> hash::InstallerKind {
+    hash::kind_in_url(&url)
+}
+
 /// Downloads the installer again and takes over its hash. The rest of the entry stays.
 #[tauri::command]
 async fn refresh_installer(mut entry: InstallerEntry) -> Result<InstallerEntry, String> {
@@ -476,6 +482,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             analyze_installer,
+            kind_in_url,
             refresh_installer,
             find_changed_installers,
             hash_local_file,

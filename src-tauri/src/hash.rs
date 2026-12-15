@@ -73,7 +73,7 @@ pub fn detect_installer_type(filename: &str) -> Option<String> {
     let is = |extensions: &[&str]| extensions.iter().any(|extension| name.ends_with(extension));
     let kind = if is(&[".msi"]) {
         "msi"
-    } else if is(&[".msix", ".msixbundle", ".appx"]) {
+    } else if is(&[".msix", ".msixbundle", ".appx", ".appxbundle"]) {
         "msix"
     } else if is(&[".exe"]) {
         if name.contains("portable") { "portable" } else { "exe" }
@@ -89,15 +89,39 @@ pub fn detect_installer_type(filename: &str) -> Option<String> {
 
 pub fn detect_architecture(filename: &str) -> Option<String> {
     let name = filename.to_lowercase();
+    // Only as a word: a program may be named Alarm or Charm.
+    let is_arm = |word: &str| matches!(word, "arm" | "arm32" | "armhf") || word.starts_with("armv");
     [
         ("arm64", &["arm64", "aarch64"][..]),
         ("x64", &["x64", "amd64", "win64", "x86_64", "x86-64"]),
         ("x86", &["x86", "win32", "ia32", "i686", "i386"]),
-        ("arm", &["arm"]),
     ]
     .into_iter()
     .find(|(_, names)| names.iter().any(|other| name.contains(other)))
-    .map(|(architecture, _)| architecture.to_string())
+    .map(|(architecture, _)| architecture)
+    .or_else(|| name.split(|c: char| !c.is_ascii_alphanumeric()).any(is_arm).then_some("arm"))
+    .map(str::to_string)
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerKind {
+    pub installer_type: Option<String>,
+    pub architecture: Option<String>,
+}
+
+/// What a URL says about the installer behind it. The server is not asked.
+pub fn kind_in_url(url: &str) -> InstallerKind {
+    let Some((url, name)) = reqwest::Url::parse(url).ok().and_then(|url| {
+        let name = installer_name(&url)?;
+        Some((url, name))
+    }) else {
+        return InstallerKind::default();
+    };
+    InstallerKind {
+        installer_type: detect_installer_type(&name),
+        architecture: detect_architecture(&name).or_else(|| latest_url::architecture(&url).map(str::to_string)),
+    }
 }
 
 /// The SHA-256 and the size of what is read.
@@ -256,9 +280,12 @@ fn last_segment(url: &reqwest::Url) -> Option<String> {
     url.path().rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_string)
 }
 
-/// The file name in a URL, when it is the one of an installer.
+/// The file name of an installer in a URL. Mostly at the end of the path, but there are also
+/// addresses such as `/setup.msi/download` and `/get?file=setup.msi`.
 fn installer_name(url: &reqwest::Url) -> Option<String> {
-    last_segment(url).filter(|name| detect_installer_type(name).is_some())
+    let folders = url.path().rsplit('/').map(str::to_string);
+    let query = url.query_pairs().map(|(_, value)| value.rsplit('/').next().unwrap_or_default().to_string());
+    folders.chain(query).find(|name| detect_installer_type(name).is_some())
 }
 
 /// Strips path components and the characters that file names cannot have.
@@ -404,19 +431,13 @@ pub fn hash_local_file(path: &str) -> Result<HashResult, String> {
         .canonicalize()
         .map_err(|_| "File not found or inaccessible".to_string())?;
 
-    // Only allow installer file extensions
-    let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "exe" | "msi" | "msix" | "msixbundle" | "appx" | "zip" | "ttf" | "otf" | "ttc"
-    ) {
-        return Err("Unsupported file type. Only installer files (.exe, .msi, .msix, .appx, .zip, .ttf, .otf, .ttc) are allowed.".to_string());
-    }
-
     let file_name = file_path
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
+    if detect_installer_type(&file_name).is_none() {
+        return Err("Unsupported file type. Only installer files (.exe, .msi, .msix, .appx, .zip, .ttf, .otf, .ttc) are allowed.".to_string());
+    }
 
     let file = std::fs::File::open(&file_path).map_err(|e| format!("Cannot open: {}", e))?;
     let (hash, file_size) = hash(file).map_err(|e| format!("Read error: {}", e))?;
@@ -585,6 +606,48 @@ mod tests {
         // Not online yet.
         assert!(url(format!("{site}/latest/new.exe"), 5).await.unwrap().may_change);
         assert!(!url(format!("{site}/3.0/new.exe"), 5).await.unwrap().may_change);
+    }
+
+    #[test]
+    fn a_url_says_the_type_and_the_architecture() {
+        for (url, kind, architecture) in [
+            ("https://example.com/1.0/setup.msi", Some("msi"), None),
+            (" https://example.com/1.0/Setup%20x86.MSI?sig=1#top ", Some("msi"), Some("x86")),
+            ("https://github.com/o/r/releases/download/v1/app-arm64.msixbundle", Some("msix"), Some("arm64")),
+            ("https://example.com/app.appxbundle", Some("msix"), None),
+            ("https://example.com/win64/app.exe", Some("exe"), Some("x64")),
+            ("https://example.com/app-portable.exe", Some("portable"), None),
+            ("https://example.com/app-1.0.zip", Some("zip"), None),
+            ("https://example.com/Some.ttf", Some("font"), None),
+            ("https://sourceforge.net/projects/a/files/a/1.0/a-1.0-x64.msi/download", Some("msi"), Some("x64")),
+            ("https://example.com/get?os=win&file=dir/setup.exe", Some("exe"), None),
+            ("https://example.com/tool.exe/app.msi", Some("msi"), None),
+            // Nothing to see before the file is downloaded.
+            ("https://aka.ms/app", None, None),
+            ("https://github.com/o/r/releases/latest", None, None),
+            ("https://example.com/setup.ms", None, None),
+            ("setup.msi", None, None),
+        ] {
+            let expected = InstallerKind {
+                installer_type: kind.map(str::to_string),
+                architecture: architecture.map(str::to_string),
+            };
+            assert_eq!(kind_in_url(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn architectures_in_names() {
+        for (name, architecture) in [
+            ("app-x86_64.exe", Some("x64")),
+            ("app_aarch64.msi", Some("arm64")),
+            ("app-win-arm.exe", Some("arm")),
+            ("app-armv7.zip", Some("arm")),
+            ("Alarm-setup.exe", None),
+            ("Charm_1.0.msi", None),
+        ] {
+            assert_eq!(detect_architecture(name).as_deref(), architecture, "{name}");
+        }
     }
 
     #[test]

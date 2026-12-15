@@ -249,8 +249,6 @@ export interface UserRepoInfo {
 export interface ReleaseAssetInfo {
   name: string;
   downloadUrl: string;
-  detectedType: InstallerType;
-  detectedArch: Architecture | null;
 }
 
 export interface RepoReleaseInfo {

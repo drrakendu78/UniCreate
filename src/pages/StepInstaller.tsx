@@ -8,7 +8,7 @@ import { InstallerArguments } from "@/components/InstallerArguments";
 import { InstallerUrlNote } from "@/components/InstallerUrlNote";
 import type {
   Architecture, InstallerType, InstallerEntry, AnalyzedInstaller, EntryOptions,
-  RepoMetadata, HashResult, RepoReleaseInfo, ReleaseAssetInfo,
+  RepoMetadata, HashResult, RepoReleaseInfo,
 } from "@/lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -28,7 +28,7 @@ const installerTypes: InstallerType[] = [
 
 /** The files of some releases on GitHub, to pick one of them. */
 function Releases({ releases, selectedUrl, onSelect, disabled }: {
-  releases: RepoReleaseInfo[]; selectedUrl: string; onSelect: (asset: ReleaseAssetInfo) => void;
+  releases: RepoReleaseInfo[]; selectedUrl: string; onSelect: (url: string) => void;
   disabled: boolean;
 }) {
   return releases.map((release) => (
@@ -38,7 +38,7 @@ function Releases({ releases, selectedUrl, onSelect, disabled }: {
         {release.assets.map((asset) => (
           <button
             key={asset.downloadUrl}
-            onClick={() => onSelect(asset)}
+            onClick={() => onSelect(asset.downloadUrl)}
             disabled={disabled}
             className={cn(
               "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
@@ -80,6 +80,26 @@ export function StepInstaller() {
   // showing the values of the previous file: those do not count as picked.
   const chosenRef = useRef({ type: false, arch: false });
   const forgetChoices = useCallback(() => { chosenRef.current = { type: false, arch: false }; }, []);
+
+  const changeUrl = (value: string) => {
+    setUrl(value);
+    // With a local file, the choices were made for that file.
+    if (!localHash) forgetChoices();
+  };
+
+  // The type and the architecture follow the URL, unless they are those of a local file.
+  useEffect(() => {
+    if (!url || localHash) return;
+    let cancelled = false;
+    invoke<{ installerType: InstallerType | null; architecture: Architecture | null }>("kind_in_url", { url })
+      .then((kind) => {
+        if (cancelled) return;
+        if (kind.installerType && !chosenRef.current.type) setInstallerType(kind.installerType);
+        if (kind.architecture && !chosenRef.current.arch) setArch(kind.architecture);
+      })
+      .catch(() => { /* the form keeps its values */ });
+    return () => { cancelled = true; };
+  }, [url]);
 
   // En mode update : suggérer les 3 dernières releases GitHub du package en cours.
   // On extrait owner/repo depuis les URLs présentes dans le manifest existant.
@@ -166,13 +186,6 @@ export function StepInstaller() {
     forgetChoices();
   };
 
-  const selectAsset = (asset: ReleaseAssetInfo) => {
-    setUrl(asset.downloadUrl);
-    setInstallerType(asset.detectedType);
-    if (asset.detectedArch) setArch(asset.detectedArch);
-    forgetChoices();
-  };
-
   const handleAnalyze = async () => {
     if (!url.trim()) return;
     setIsAnalyzing(true); setError(null); setAutoFilled(false); setLocalHash(null);
@@ -244,7 +257,7 @@ export function StepInstaller() {
             </div>
           ) : (
             <div className="space-y-1.5 rounded-lg border border-border/50 bg-card/30 p-2.5">
-              <Releases releases={updateReleases} selectedUrl={url} onSelect={selectAsset} disabled={isAnalyzing} />
+              <Releases releases={updateReleases} selectedUrl={url} onSelect={changeUrl} disabled={isAnalyzing} />
             </div>
           )}
         </div>
@@ -280,7 +293,7 @@ export function StepInstaller() {
                         {userRepos.releases[key].length === 0 ? (
                           <p className="text-[11px] text-muted-foreground">{t("installer.noReleases")}</p>
                         ) : (
-                          <Releases releases={userRepos.releases[key]} selectedUrl={url} onSelect={selectAsset} disabled={isAnalyzing} />
+                          <Releases releases={userRepos.releases[key]} selectedUrl={url} onSelect={changeUrl} disabled={isAnalyzing} />
                         )}
                       </div>
                     )}
@@ -306,11 +319,7 @@ export function StepInstaller() {
                 <Link2 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary/60 transition-colors" />
                 <input
                   type="url" value={url}
-                  onChange={(e) => {
-                    setUrl(e.target.value);
-                    // With a local file, the choices were made for that file.
-                    if (!localHash) forgetChoices();
-                  }}
+                  onChange={(e) => changeUrl(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && !localHash && handleAnalyze()}
                   placeholder="https://github.com/user/repo/releases/download/v1.0/setup.exe"
                   className="h-10 w-full rounded-lg border border-border bg-background/50 pl-10 pr-4 text-[13px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all"
