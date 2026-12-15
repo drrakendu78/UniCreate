@@ -28,6 +28,7 @@
 - **Smart Installer Analysis** - Paste a download URL or drag and drop a local file. UniCreate computes the SHA256 hash, detects installer type (EXE, MSI, MSIX, Inno, NSIS, WiX...) and architecture automatically.
 - **GitHub Metadata Fetch** - Detects GitHub URLs and auto-fills package description, license, homepage, tags, and release notes from the repository API.
 - **Update Existing Packages** - Search any existing WinGet package by identifier. All metadata is loaded automatically, then just add the new installer URL.
+- **Multi-Language Interface** - English, French, Japanese, Simplified and Traditional Chinese. Follows the Windows display language, or the one chosen in Settings.
 - **Multi-Locale Support** - Add translations for package descriptions in multiple languages (en-US, fr-FR, de-DE, etc.) with dedicated locale manifests.
 - **Live YAML Preview** - Review generated manifests (version, installer, and locale files) before submitting. Copy to clipboard or save to disk.
 - **One-Click GitHub Submit** - Sign in with GitHub via OAuth Device Flow and submit your manifest PR to `microsoft/winget-pkgs` directly from the app.
@@ -37,9 +38,9 @@
 - **Recover PRs from GitHub** - Restore UniCreate-created PR history even after reinstalling the app.
 - **Live PR Status Badges** - See `Open`, `Merged`, `Closed`, and `Attention` states directly in Recent Submissions.
 - **In-App Update Prompt (Windows)** - Check new releases from GitHub API and update directly from the app.
-- **Silent Windows Update Flow** - The `Update` action downloads and installs silently, then relaunches UniCreate automatically.
+- **Silent Windows Update Flow** - The `Update` action downloads and installs silently, without a window, then relaunches UniCreate automatically.
 - **Stronger Session Security** - Ephemeral session auto-lock, shared auth state across steps, and explicit disconnect controls.
-- **Improved YAML Defaults** - Automatic `$schema` headers and safe silent defaults for EXE installers.
+- **Improved YAML Defaults** - Automatic `$schema` headers. Scope and silent, no-restart arguments are read from the installer, shown on its card and can be edited.
 - **Draft Resume on Home** - Returning to Home no longer wipes a valid draft when starting a new package flow.
 
 ## What's New in v1.0.0
@@ -81,7 +82,8 @@ Download the latest installer from the [Releases](https://github.com/drrakendu78
 
 | Component | Technology |
 |-----------|-----------|
-| Framework | [Tauri 2](https://v2.tauri.app/) |
+| Framework | [Tauri 3](https://v2.tauri.app/) (alpha) |
+| Web engine | Embedded Chromium ([CEF](https://github.com/chromiumembedded/cef)), WebView2 is not needed |
 | Frontend | React 18 + TypeScript |
 | Styling | Tailwind CSS + Radix UI |
 | Backend | Rust |
@@ -95,7 +97,8 @@ Download the latest installer from the [Releases](https://github.com/drrakendu78
 
 - [Node.js](https://nodejs.org/) (v18+)
 - [Rust](https://www.rust-lang.org/tools/install) (stable)
-- [Tauri CLI](https://v2.tauri.app/start/prerequisites/)
+- [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+- [CMake](https://cmake.org/) and [Ninja](https://ninja-build.org/) on the `PATH`, to build the CEF runtime
 
 ### Steps
 
@@ -110,7 +113,8 @@ npm install
 # Run in development
 npm run tauri dev
 
-# Build for production
+# Build for production: the updater first, it is bundled with the app
+cargo build --release --manifest-path updater/Cargo.toml
 npm run tauri build
 ```
 

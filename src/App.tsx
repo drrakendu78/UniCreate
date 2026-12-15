@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useManifestStore } from "@/stores/manifest-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
@@ -10,13 +10,14 @@ import { StepMetadata } from "@/pages/StepMetadata";
 import { StepReview } from "@/pages/StepReview";
 import StepSubmit from "@/pages/StepSubmit";
 import { Settings } from "@/pages/Settings";
-import type { AppUpdateInfo } from "@/lib/types";
+import type { AppUpdateInfo, PolicyConfig } from "@/lib/types";
 import { CheckCircle2, AlertCircle, Info, X, Minus, Square, Copy, Download, X as XIcon, Settings as SettingsIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ProfileButton } from "@/components/ProfileButton";
-import { useSettingsStore } from "@/stores/settings-store";
-import { useT } from "@/lib/i18n";
+import { currentLanguage, useSettingsStore } from "@/stores/settings-store";
+import { translate, useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 import logoMarkUrl from "@/assets/logo-mark.png";
 
 const appWindow = getCurrentWindow();
@@ -95,7 +96,7 @@ function TitleBar() {
         )}
         className="flex h-7 items-center gap-1.5 rounded-md px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground mr-1"
         data-no-drag
-        title="Settings"
+        title={t("settings.label")}
       >
         <SettingsIcon className="h-3.5 w-3.5" />
         <span className="text-[11px] font-medium">{t("settings.label")}</span>
@@ -167,7 +168,7 @@ function AppUpdatePopup({
             onClick={onLater}
             disabled={isApplying}
             className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            aria-label="Close update popup"
+            aria-label={t("update.close")}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -208,23 +209,20 @@ function App() {
   const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
 
+  // Picks the fonts for the language: Japanese and Chinese share characters that are drawn differently.
+  const language = useSettingsStore(currentLanguage);
+  useLayoutEffect(() => { document.documentElement.lang = language; }, [language]);
+
   // Apply enterprise policy config on startup
   useEffect(() => {
-    invoke<string | null>("read_policy_config").then((json) => {
-      if (!json) return;
-      try {
-        const policy = JSON.parse(json) as Record<string, unknown>;
-        const s = useSettingsStore.getState();
-        if (policy.neverSaveSession === true) s.setNeverSaveSession(true);
-        if (typeof policy.ephemeralTimeoutMinutes === "number" && [5, 10, 15, 30].includes(policy.ephemeralTimeoutMinutes)) {
-          s.setEphemeralTimeoutMinutes(policy.ephemeralTimeoutMinutes as 5 | 10 | 15 | 30);
-        }
-        if (typeof policy.proxyUrl === "string") s.setProxyUrl(policy.proxyUrl);
-        if (policy.autoCheckUpdates === false) s.setAutoCheckUpdates(false);
-        if (typeof policy.language === "string" && ["en", "fr"].includes(policy.language)) {
-          s.setLanguage(policy.language as "en" | "fr");
-        }
-      } catch { /* invalid policy JSON, ignore */ }
+    invoke<PolicyConfig | null>("read_policy_config").then((policy) => {
+      if (!policy) return;
+      const s = useSettingsStore.getState();
+      if (policy.neverSaveSession) s.setNeverSaveSession(true);
+      if (policy.ephemeralTimeoutMinutes !== null) s.setEphemeralTimeoutMinutes(policy.ephemeralTimeoutMinutes);
+      if (policy.proxyUrl !== null) s.setProxyUrl(policy.proxyUrl);
+      if (policy.autoCheckUpdates === false) s.setAutoCheckUpdates(false);
+      if (policy.language) s.setLanguage(policy.language);
     }).catch(() => {});
   }, []);
 
@@ -264,7 +262,7 @@ function App() {
       if (!state.activeSessionToken || state.hasSavedSession) return;
       if (state.isEphemeralSessionExpired()) {
         state.clearSession();
-        addToast("Session locked for security. Please sign in again.", "info");
+        addToast(translate("session.locked"), "info");
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
@@ -326,10 +324,24 @@ function App() {
         }
         await appWindow.close().catch(() => {});
       } catch (e) {
-        addToast(`Update failed: ${String(e)}`, "error");
+        addToast(translate("update.failed", { error: errorText(e) }), "error");
       }
     })();
     return () => { cancelled = true; };
+  }, [addToast]);
+
+  // The updater has no window: when an update fails it starts the app again and passes
+  // the reason, which is reported here.
+  useEffect(() => {
+    invoke<string | null>("take_update_error")
+      .then((reason) => {
+        if (!reason) return;
+        // The version was marked as handled when the update started: offer it again.
+        try { localStorage.removeItem(DISMISSED_UPDATE_VERSION_KEY); } catch {}
+        // Shown while the app is still starting: leave it up long enough to be read.
+        addToast(translate("update.failed", { error: errorText(reason) }), "error", 15000);
+      })
+      .catch(() => {});
   }, [addToast]);
 
   const dismissUpdatePopup = () => {
@@ -342,7 +354,7 @@ function App() {
   const openUpdateAction = async () => {
     if (!appUpdateInfo) return;
     if (!appUpdateInfo.downloadUrl) {
-      addToast("No installer available in this release.", "error");
+      addToast(translate("update.noInstaller"), "error");
       return;
     }
 
@@ -362,14 +374,14 @@ function App() {
           latestVersion: appUpdateInfo.latestVersion,
         }));
       } catch {}
-      addToast("Restarting as administrator to install the update...", "info");
+      addToast(translate("update.restarting"), "info");
       try {
         await invoke("restart_as_admin");
         // App closes after this call.
       } catch (e) {
         try { localStorage.removeItem(PENDING_UPDATE_KEY); } catch {}
         setIsApplyingUpdate(false);
-        addToast(`Failed to restart as administrator: ${String(e)}`, "error");
+        addToast(translate("update.restartFailed", { error: errorText(e) }), "error");
       }
       return;
     }
@@ -381,7 +393,7 @@ function App() {
       });
     } catch (e) {
       setIsApplyingUpdate(false);
-      addToast(`Update failed: ${String(e)}`, "error");
+      addToast(translate("update.failed", { error: errorText(e) }), "error");
       return;
     }
 

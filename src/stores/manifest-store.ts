@@ -10,7 +10,7 @@ import type {
   RepoMetadata,
   ExistingManifest,
 } from "@/lib/types";
-import { repoMappings } from "@/lib/repo-mappings";
+import { invoke } from "@tauri-apps/api/core";
 
 interface ManifestStore {
   currentStep: WizardStep;
@@ -38,14 +38,9 @@ interface ManifestStore {
   setIsAnalyzing: (value: boolean) => void;
   setIsSubmitting: (value: boolean) => void;
   setIsUpdate: (value: boolean) => void;
-  applyRepoMetadata: (meta: RepoMetadata) => void;
-  applyExistingManifest: (existing: ExistingManifest) => void;
+  applyRepoMetadata: (metadata: RepoMetadata) => Promise<void>;
+  applyExistingManifest: (existing: ExistingManifest) => Promise<void>;
   reset: () => void;
-}
-
-function capitalize(s: string): string {
-  if (!s) return s;
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 const defaultLocale: LocaleData = {
@@ -64,7 +59,7 @@ const defaultManifest: ManifestData = {
   locale: defaultLocale,
 };
 
-export const useManifestStore = create<ManifestStore>()(persist((set) => ({
+export const useManifestStore = create<ManifestStore>()(persist((set, get) => ({
   currentStep: "home",
   manifest: { ...defaultManifest },
   updateInstallerTemplates: [],
@@ -149,72 +144,24 @@ export const useManifestStore = create<ManifestStore>()(persist((set) => ({
   setIsSubmitting: (value) => set({ isSubmitting: value }),
   setIsUpdate: (value) => set({ isUpdate: value }),
 
-  applyRepoMetadata: (meta) =>
-    set((s) => {
-      const m = s.manifest;
-      const loc = m.locale;
-      const owner = capitalize(meta.owner);
-      const repoName = capitalize(meta.repoName);
-      const mappingKey = `${meta.owner}/${meta.repoName}`.toLowerCase();
-      const mapping = repoMappings[mappingKey];
-      const id = m.packageIdentifier || mapping?.packageIdentifier || `${owner}.${repoName}`;
-      const pkgName = mapping?.packageName || repoName;
-      const version = m.packageVersion || meta.version || "";
-      return {
-        manifest: {
-          ...m,
-          packageIdentifier: id,
-          packageVersion: version,
-          locale: {
-            ...loc,
-            publisher: loc.publisher || owner,
-            packageName: loc.packageName || pkgName,
-            shortDescription: loc.shortDescription || meta.description || "",
-            license: loc.license || meta.license || "",
-            description: loc.description || meta.description || undefined,
-            packageUrl: loc.packageUrl || meta.homepage || meta.htmlUrl,
-            publisherUrl: loc.publisherUrl || `https://github.com/${meta.owner}`,
-            tags: loc.tags?.length ? loc.tags : meta.topics.length ? meta.topics : undefined,
-            releaseNotes: loc.releaseNotes || meta.releaseNotes || undefined,
-            releaseNotesUrl: loc.releaseNotesUrl || meta.releaseUrl || undefined,
-            releaseDate: loc.releaseDate || meta.releaseDate || undefined,
-          },
-        },
-      };
-    }),
+  applyRepoMetadata: async (metadata) => {
+    const { manifest, isUpdate } = get();
+    const completed = await invoke<ManifestData>("apply_repo_metadata", {
+      manifest, metadata, isUpdate,
+      // Personal package names, see .env.example.
+      repoMappings: import.meta.env.VITE_REPO_MAPPINGS ?? "",
+    });
+    // The installers may have been edited meanwhile.
+    set((s) => ({ manifest: { ...completed, installers: s.manifest.installers } }));
+  },
 
-  applyExistingManifest: (existing) =>
-    set((s) => ({
+  applyExistingManifest: async (existing) => {
+    set({
+      manifest: await invoke<ManifestData>("manifest_for_update", { existing }),
       previousVersion: existing.latestVersion,
-      manifest: {
-        ...s.manifest,
-        packageIdentifier: existing.packageIdentifier,
-        defaultLocale: existing.packageLocale,
-        minimumOSVersion: existing.minimumOSVersion || undefined,
-        installerDefaults: existing.installerDefaults || undefined,
-        locale: {
-          packageLocale: existing.packageLocale,
-          publisher: existing.publisher,
-          packageName: existing.packageName,
-          license: existing.license,
-          shortDescription: existing.shortDescription,
-          description: existing.description || undefined,
-          publisherUrl: existing.publisherUrl || undefined,
-          publisherSupportUrl: existing.publisherSupportUrl || undefined,
-          packageUrl: existing.packageUrl || undefined,
-          licenseUrl: existing.licenseUrl || undefined,
-          privacyUrl: existing.privacyUrl || undefined,
-          copyright: existing.copyright || undefined,
-          copyrightUrl: existing.copyrightUrl || undefined,
-          author: existing.author || undefined,
-          moniker: existing.moniker || undefined,
-          tags: existing.tags.length ? existing.tags : undefined,
-          // releaseNotes and releaseNotesUrl intentionally omitted — will be set from the new release
-        },
-        additionalLocales: existing.additionalLocales.length ? existing.additionalLocales : undefined,
-      },
       updateInstallerTemplates: existing.installerTemplates,
-    })),
+    });
+  },
 
   reset: () =>
     set({

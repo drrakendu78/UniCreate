@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState } from "react";
 import { useManifestStore } from "@/stores/manifest-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { invoke } from "@tauri-apps/api/core";
@@ -16,89 +16,35 @@ import {
   Eye,
   RefreshCw,
 } from "lucide-react";
-import type { YamlFile } from "@/lib/types";
+import type { YamlDiff, YamlFile } from "@/lib/types";
 import { useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 
-function computeDiffLines(oldText: string, newText: string): DiffLine[] {
-  const oldLines = oldText.split("\n");
-  const newLines = newText.split("\n");
-  const result: DiffLine[] = [];
+const nothingPublished: YamlFile[] = [];
 
-  // Simple LCS-based diff
-  const m = oldLines.length;
-  const n = newLines.length;
+function DiffViewer({ published, file, noChangesLabel }: { published: YamlFile[]; file: YamlFile | undefined; noChangesLabel: string }) {
+  const [diff, setDiff] = useState<YamlDiff | null>(null);
 
-  // Build LCS table
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      dp[i][j] = oldLines[i - 1] === newLines[j - 1]
-        ? dp[i - 1][j - 1] + 1
-        : Math.max(dp[i - 1][j], dp[i][j - 1]);
-    }
-  }
+  useEffect(() => {
+    if (!file) return;
+    let cancelled = false;
+    invoke<YamlDiff>("diff_yaml", { published, file })
+      .then((result) => { if (!cancelled) setDiff(result); })
+      .catch(() => { if (!cancelled) setDiff(null); });
+    return () => { cancelled = true; };
+  }, [published, file]);
 
-  // Backtrack to produce diff
-  let i = m, j = n;
-  const ops: Array<{ type: "same" | "add" | "remove"; line: string }> = [];
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      ops.push({ type: "same", line: oldLines[i - 1] });
-      i--; j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      ops.push({ type: "add", line: newLines[j - 1] });
-      j--;
-    } else {
-      ops.push({ type: "remove", line: oldLines[i - 1] });
-      i--;
-    }
-  }
-  ops.reverse();
-
-  let oldLineNum = 0, newLineNum = 0;
-  for (const op of ops) {
-    if (op.type === "same") {
-      oldLineNum++; newLineNum++;
-      result.push({ type: "same", content: op.line, oldNum: oldLineNum, newNum: newLineNum });
-    } else if (op.type === "remove") {
-      oldLineNum++;
-      result.push({ type: "remove", content: op.line, oldNum: oldLineNum, newNum: null });
-    } else {
-      newLineNum++;
-      result.push({ type: "add", content: op.line, oldNum: null, newNum: newLineNum });
-    }
-  }
-
-  return result;
-}
-
-interface DiffLine {
-  type: "same" | "add" | "remove";
-  content: string;
-  oldNum: number | null;
-  newNum: number | null;
-}
-
-function DiffViewer({ oldContent, newContent, noChangesLabel }: { oldContent: string; newContent: string; noChangesLabel: string }) {
-  const lines = useMemo(() => computeDiffLines(oldContent, newContent), [oldContent, newContent]);
-  const stats = useMemo(() => {
-    let added = 0, removed = 0;
-    for (const l of lines) {
-      if (l.type === "add") added++;
-      else if (l.type === "remove") removed++;
-    }
-    return { added, removed };
-  }, [lines]);
+  if (!diff) return null;
 
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-3 text-[11px] font-medium">
-        {stats.added > 0 && <span className="text-emerald-400">+{stats.added}</span>}
-        {stats.removed > 0 && <span className="text-red-400">-{stats.removed}</span>}
-        {stats.added === 0 && stats.removed === 0 && <span className="text-muted-foreground">{noChangesLabel}</span>}
+        {diff.added > 0 && <span className="text-emerald-400">+{diff.added}</span>}
+        {diff.removed > 0 && <span className="text-red-400">-{diff.removed}</span>}
+        {diff.added === 0 && diff.removed === 0 && <span className="text-muted-foreground">{noChangesLabel}</span>}
       </div>
       <div className="overflow-x-auto font-mono text-[12px] leading-[1.7]">
-        {lines.map((line, idx) => (
+        {diff.lines.map((line, idx) => (
           <div
             key={idx}
             className={cn(
@@ -160,7 +106,7 @@ export function StepReview() {
         const files = await invoke<{ fileName: string; content: string }[]>("generate_yaml", { manifest });
         setGeneratedYaml(files);
       } catch (e) {
-        setError(String(e));
+        setError(errorText(e));
       } finally {
         setLoading(false);
       }
@@ -193,21 +139,6 @@ export function StepReview() {
     void fetchOld();
     return () => { cancelled = true; };
   }, [isUpdate, showDiff, oldYaml.length, manifest.packageIdentifier, previousVersion, manifest.packageVersion, activeSessionToken]);
-
-  const getOldContent = (newFileName: string): string | null => {
-    // Try exact match first
-    const exact = oldYaml.find((f) => f.fileName === newFileName);
-    if (exact) return exact.content;
-    // Try matching by type (installer, locale, version)
-    const getType = (name: string) => {
-      if (name.includes(".installer.")) return "installer";
-      if (name.includes(".locale.")) return "locale:" + (name.match(/\.locale\.(.+)\.yaml$/)?.[1] || "");
-      return "version";
-    };
-    const newType = getType(newFileName);
-    const match = oldYaml.find((f) => getType(f.fileName) === newType);
-    return match?.content ?? null;
-  };
 
   const handleCopy = async () => {
     if (!generatedYaml[activeTab]) return;
@@ -371,13 +302,13 @@ export function StepReview() {
                 <p className="text-[12px] text-muted-foreground">{t("review.couldNotFetch")}</p>
                 <p className="text-[11px] text-muted-foreground/60 mt-1">{t("review.showingAsNew")}</p>
                 <div className="mt-3">
-                  <DiffViewer oldContent="" newContent={generatedYaml[activeTab]?.content || ""} noChangesLabel={t("review.noChanges")} />
+                  <DiffViewer published={nothingPublished} file={generatedYaml[activeTab]} noChangesLabel={t("review.noChanges")} />
                 </div>
               </div>
             ) : (
               <DiffViewer
-                oldContent={getOldContent(generatedYaml[activeTab]?.fileName || "") || ""}
-                newContent={generatedYaml[activeTab]?.content || ""}
+                published={oldYaml}
+                file={generatedYaml[activeTab]}
                 noChangesLabel={t("review.noChanges")}
               />
             )

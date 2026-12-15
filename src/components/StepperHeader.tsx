@@ -1,18 +1,21 @@
 import { useManifestStore } from "@/stores/manifest-store";
 import type { WizardStep } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
+import type { TranslationKey } from "@/lib/i18n";
 import { Check } from "lucide-react";
 
-const steps: { id: WizardStep; label: string; num: number }[] = [
-  { id: "installer", label: "Installer", num: 1 },
-  { id: "metadata", label: "Metadata", num: 2 },
-  { id: "review", label: "Review", num: 3 },
-  { id: "submit", label: "Submit", num: 4 },
+const steps: { id: WizardStep; label: TranslationKey; num: number }[] = [
+  { id: "installer", label: "stepper.installer", num: 1 },
+  { id: "metadata", label: "stepper.metadata", num: 2 },
+  { id: "review", label: "stepper.review", num: 3 },
+  { id: "submit", label: "stepper.submit", num: 4 },
 ];
 
 const stepOrder: WizardStep[] = ["installer", "metadata", "review", "submit"];
 
 export function StepperHeader() {
+  const t = useT();
   const { currentStep, setStep } = useManifestStore();
   const currentIndex = stepOrder.indexOf(currentStep);
 
@@ -45,7 +48,7 @@ export function StepperHeader() {
               >
                 {isCompleted ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : step.num}
               </div>
-              <span className="hidden sm:inline">{step.label}</span>
+              <span className="hidden sm:inline">{t(step.label)}</span>
             </button>
 
             {index < steps.length - 1 && (

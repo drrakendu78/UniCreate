@@ -3,26 +3,16 @@ import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useDeviceFlow } from "@/hooks/use-device-flow";
-import type { RecoveredPr, SubmissionEntry } from "@/lib/types";
+import type { SubmissionEntry } from "@/lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import {
   Github, LogOut, RefreshCw, Loader2, Copy, Check,
   ExternalLink, X, Lock, Unlock,
 } from "lucide-react";
-import { useT } from "@/lib/i18n";
+import { translate, useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 import { useSettingsStore } from "@/stores/settings-store";
-
-function parseRecoveredPr(pr: RecoveredPr): SubmissionEntry {
-  const match = pr.title.match(/^New (?:version|package):\s+(.+?)\s+version\s+(.+)$/i);
-  return {
-    packageId: match?.[1]?.trim() || pr.title,
-    version: match?.[2]?.trim() || "-",
-    prUrl: pr.pr_url,
-    date: pr.created_at,
-    user: pr.user_login,
-  };
-}
 
 export function ProfileButton() {
   const {
@@ -88,7 +78,7 @@ export function ProfileButton() {
       if (!state.isEphemeralSessionExpired() || handled) return;
       handled = true;
       state.clearSession();
-      addToast("Session locked for security. Please sign in again.", "info");
+      addToast(translate("session.locked"), "info");
     }, 5000);
     return () => clearInterval(timer);
   }, [addToast]);
@@ -116,30 +106,30 @@ export function ProfileButton() {
     setShowDropdown(false);
     await invoke("clear_github_token").catch(() => {});
     clearSession();
-    addToast("Session disconnected.", "info");
+    addToast(t("session.disconnected"), "info");
   };
 
   const handleRecoverPrs = async () => {
     if (!activeSessionToken) return;
     if (!hasSavedSession && isEphemeralSessionExpired()) {
       clearSession();
-      addToast("Session expired. Please sign in again.", "info");
+      addToast(t("session.expired"), "info");
       return;
     }
     setIsRecovering(true);
     try {
-      const recovered = await invoke<RecoveredPr[]>("fetch_unicreate_recent_prs", { token: activeSessionToken, limit: 10 });
-      mergeRecoveredSubmissions(recovered.map(parseRecoveredPr), 10);
+      const recovered = await invoke<SubmissionEntry[]>("fetch_unicreate_recent_prs", { token: activeSessionToken, limit: 10 });
+      await mergeRecoveredSubmissions(recovered, 10);
       if (!hasSavedSession) touchEphemeralSession();
-      addToast(recovered.length ? `${recovered.length} PR(s) recovered.` : "No UniCreate PRs found.", recovered.length ? "success" : "info");
+      addToast(recovered.length ? t("profile.prsRecovered", { n: recovered.length }) : t("profile.noPrs"), recovered.length ? "success" : "info");
     } catch (e) {
       const message = String(e);
       if (/(invalid token|http 401|401)/i.test(message)) {
         await invoke("clear_github_token").catch(() => {});
         clearSession();
-        addToast("Session expired. Please sign in again.", "info");
+        addToast(t("session.expired"), "info");
       } else {
-        addToast(`Failed to recover PRs: ${message}`, "error");
+        addToast(t("profile.recoverFailed", { error: errorText(message) }), "error");
       }
     } finally {
       setIsRecovering(false);

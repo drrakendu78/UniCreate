@@ -3,9 +3,11 @@ import { useManifestStore } from "@/stores/manifest-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useUserRepos } from "@/hooks/use-user-repos";
+import { useManifestCheck } from "@/hooks/use-manifest-check";
+import { InstallerArguments } from "@/components/InstallerArguments";
 import type {
-  Architecture, InstallerType, InstallerEntry,
-  InstallerTemplateEntry, RepoMetadata, HashResult, RepoReleaseInfo,
+  Architecture, InstallerType, InstallerEntry, AnalyzedInstaller, EntryOptions,
+  RepoMetadata, HashResult, RepoReleaseInfo, ReleaseAssetInfo,
 } from "@/lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -15,64 +17,18 @@ import {
   Github, ChevronDown, ChevronUp, AlertTriangle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useT } from "@/lib/i18n";
+import { translate, useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 
 const architectures: Architecture[] = ["x64", "x86", "arm64", "arm", "neutral"];
 const installerTypes: InstallerType[] = [
-  "exe", "msi", "msix", "inno", "nullsoft", "wix", "burn", "zip", "portable",
+  "exe", "msi", "msix", "inno", "nullsoft", "wix", "burn", "zip", "portable", "font",
 ];
-
-function detectTypeFromName(name: string): InstallerType | null {
-  const lower = name.toLowerCase();
-  if (lower.endsWith(".msi")) return "msi";
-  if (lower.endsWith(".msix") || lower.endsWith(".msixbundle") || lower.endsWith(".appx")) return "msix";
-  if (lower.endsWith(".zip")) return "zip";
-  if (lower.includes("portable") && lower.endsWith(".exe")) return "portable";
-  if (lower.endsWith(".exe")) return "exe";
-  return null;
-}
-
-function detectArchFromName(name: string): Architecture | null {
-  const lower = name.toLowerCase();
-  if (lower.includes("arm64") || lower.includes("aarch64")) return "arm64";
-  if (lower.includes("x64") || lower.includes("amd64") || lower.includes("win64") || lower.includes("x86_64")) return "x64";
-  if (lower.includes("x86") || lower.includes("win32") || lower.includes("ia32") || lower.includes("i686")) return "x86";
-  if (lower.includes("arm")) return "arm";
-  return null;
-}
-
-function pickInstallerTemplate(
-  templates: InstallerTemplateEntry[],
-  architecture: Architecture,
-  installerType: InstallerType
-): InstallerTemplateEntry | null {
-  if (!templates.length) return null;
-  return (
-    templates.find((t) => t.architecture === architecture && (!t.installerType || t.installerType === installerType)) ||
-    templates.find((t) => t.architecture === architecture) ||
-    templates.find((t) => t.installerType === installerType) ||
-    templates[0] || null
-  );
-}
-
-function mergeTemplateFields(base: InstallerEntry, template: InstallerTemplateEntry | null): InstallerEntry {
-  if (!template) return base;
-  return {
-    ...base,
-    installerLocale: template.installerLocale || base.installerLocale,
-    scope: template.scope || base.scope,
-    installerSwitches: template.installerSwitches ? { ...template.installerSwitches } : base.installerSwitches,
-    installModes: template.installModes?.length ? [...template.installModes] : base.installModes,
-    upgradeBehavior: template.upgradeBehavior || base.upgradeBehavior,
-    elevationRequirement: template.elevationRequirement || base.elevationRequirement,
-  };
-}
 
 export function StepInstaller() {
   const {
     manifest, updateInstallerTemplates, addInstaller, removeInstaller,
-    setStep, isAnalyzing, setIsAnalyzing, applyRepoMetadata,
-    setPackageVersion, setLocale, isUpdate,
+    setStep, isAnalyzing, setIsAnalyzing, applyRepoMetadata, isUpdate,
   } = useManifestStore();
   const activeSessionToken = useAuthSessionStore((s) => s.activeSessionToken);
   const addToast = useToastStore((s) => s.addToast);
@@ -90,6 +46,12 @@ export function StepInstaller() {
 
   const userRepos = useUserRepos(activeSessionToken, !isUpdate);
   const hashingRef = useRef(false);
+  const duplicates = useManifestCheck()?.duplicateInstallers ?? [];
+
+  // What the user picked for the current file wins over what is detected. The form also keeps
+  // showing the values of the previous file: those do not count as picked.
+  const chosenRef = useRef({ type: false, arch: false });
+  const forgetChoices = useCallback(() => { chosenRef.current = { type: false, arch: false }; }, []);
 
   // En mode update : suggérer les 3 dernières releases GitHub du package en cours.
   // On extrait owner/repo depuis les URLs présentes dans le manifest existant.
@@ -97,42 +59,23 @@ export function StepInstaller() {
   const [loadingUpdateReleases, setLoadingUpdateReleases] = useState(false);
 
   useEffect(() => {
+    setLoadingUpdateReleases(false);
     if (!isUpdate) {
       setUpdateReleases([]);
       return;
     }
-    // On scanne tous les champs URL du locale pour trouver un repo github.com/owner/repo.
-    // licenseUrl + releaseNotesUrl sont les plus fiables (pointent typiquement vers le repo).
-    const candidates = [
-      manifest.locale?.licenseUrl,
-      manifest.locale?.releaseNotesUrl,
-      manifest.locale?.packageUrl,
-      manifest.locale?.publisherUrl,
-      manifest.locale?.publisherSupportUrl,
-      manifest.locale?.privacyUrl,
-      manifest.locale?.copyrightUrl,
-    ].filter((u): u is string => Boolean(u));
-    let owner: string | null = null;
-    let repo: string | null = null;
-    for (const u of candidates) {
-      const m = u.match(/github\.com\/([^\/\s?#]+)\/([^\/\s?#]+)/i);
-      if (m && m[2] && !m[2].toLowerCase().startsWith("releases") && !m[2].toLowerCase().startsWith("blob")) {
-        owner = m[1];
-        repo = m[2].replace(/\.git$/i, "");
-        break;
-      }
-    }
-    if (!owner || !repo) {
-      setUpdateReleases([]);
-      return;
-    }
-
     let cancelled = false;
-    setLoadingUpdateReleases(true);
-    invoke<RepoReleaseInfo[]>("fetch_repo_releases", { owner, repo, count: 3 })
-      .then((r) => { if (!cancelled) setUpdateReleases(r); })
-      .catch(() => { if (!cancelled) setUpdateReleases([]); })
-      .finally(() => { if (!cancelled) setLoadingUpdateReleases(false); });
+    const load = async () => {
+      const repo = await invoke<{ owner: string; repo: string } | null>("find_github_repo", { locale: manifest.locale }).catch(() => null);
+      if (cancelled) return;
+      if (!repo) { setUpdateReleases([]); return; }
+      setLoadingUpdateReleases(true);
+      const releases = await invoke<RepoReleaseInfo[]>("fetch_repo_releases", { ...repo, count: 3 }).catch(() => []);
+      if (cancelled) return;
+      setUpdateReleases(releases);
+      setLoadingUpdateReleases(false);
+    };
+    void load();
     return () => { cancelled = true; };
   }, [isUpdate, manifest.locale?.packageUrl, manifest.locale?.releaseNotesUrl, manifest.locale?.publisherUrl]);
   const t = useT();
@@ -144,12 +87,17 @@ export function StepInstaller() {
     try {
       const result = await invoke<HashResult>("hash_local_file", { path: filePath });
       setLocalHash(result);
-      if (result.detectedType) setInstallerType(result.detectedType);
-      if (result.detectedArch) setArch(result.detectedArch);
-      addToast(`Hash computed: ${result.fileName}`, "success");
-    } catch (e) { setError(String(e)); }
+      forgetChoices();
+      // The content is more precise than the name, except for a program it does not recognise.
+      const { technology, architecture } = result.analysis;
+      const type = technology && technology !== "exe" ? technology : result.detectedType;
+      const detectedArch = result.detectedArch ?? architecture;
+      if (type) setInstallerType(type);
+      if (detectedArch) setArch(detectedArch);
+      addToast(translate("installer.hashComputed", { name: result.fileName }), "success");
+    } catch (e) { setError(errorText(e)); }
     finally { hashingRef.current = false; setIsAnalyzing(false); }
-  }, [setIsAnalyzing, addToast]);
+  }, [setIsAnalyzing, addToast, forgetChoices]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -170,93 +118,69 @@ export function StepInstaller() {
     return () => { unlisten?.(); };
   }, [handleLocalFile]);
 
+  const formOptions = (): EntryOptions => ({
+    architecture: arch, installerType,
+    architectureChosen: chosenRef.current.arch,
+    installerTypeChosen: chosenRef.current.type,
+    nestedInstallerType, nestedRelativeFilePath, nestedPortableAlias,
+    templates: isUpdate ? updateInstallerTemplates : [],
+  });
+
+  const applyMetadata = async (metadata: RepoMetadata) => {
+    await applyRepoMetadata(metadata);
+    if (!isUpdate) setAutoFilled(true);
+  };
+
+  const clearForm = () => {
+    setUrl("");
+    setNestedRelativeFilePath("");
+    setNestedPortableAlias("");
+    forgetChoices();
+  };
+
+  const selectAsset = (asset: ReleaseAssetInfo) => {
+    setUrl(asset.downloadUrl);
+    if (asset.detectedType) setInstallerType(asset.detectedType);
+    if (asset.detectedArch) setArch(asset.detectedArch);
+    forgetChoices();
+  };
+
   const handleAnalyze = async () => {
     if (!url.trim()) return;
     setIsAnalyzing(true); setError(null); setAutoFilled(false); setLocalHash(null);
     try {
-      const trimmed = url.trim();
-      const hashPromise = invoke<HashResult>("download_and_hash", { url: trimmed });
-      const metaPromise = trimmed.includes("github.com/")
-        ? invoke<RepoMetadata>("fetch_repo_metadata", { url: trimmed, token: activeSessionToken ?? null }).catch(() => null)
-        : Promise.resolve(null);
-      const [result, meta] = await Promise.all([hashPromise, metaPromise]);
-
-      const detectedType = result.detectedType as InstallerType | null;
-      const detectedArch = result.detectedArch as Architecture | null;
-      const finalArch = detectedArch || arch;
-      const finalType = detectedType || installerType;
-      const baseEntry: InstallerEntry = {
-        architecture: finalArch, installerType: finalType,
-        installerUrl: trimmed, installerSha256: result.sha256,
-        signatureSha256: result.signatureSha256 || undefined,
-        nestedInstallerType: finalType === "zip" && nestedRelativeFilePath ? nestedInstallerType : undefined,
-        nestedInstallerFiles: finalType === "zip" && nestedRelativeFilePath ? [{
-          relativeFilePath: nestedRelativeFilePath,
-          portableCommandAlias: nestedInstallerType === "portable" && nestedPortableAlias ? nestedPortableAlias : undefined,
-        }] : undefined,
-      };
-      const template = isUpdate ? pickInstallerTemplate(updateInstallerTemplates, finalArch, finalType) : null;
-      addInstaller(mergeTemplateFields(baseEntry, template));
-      if (detectedType) setInstallerType(detectedType);
-      if (detectedArch) setArch(detectedArch);
-
-      if (meta) {
-        if (isUpdate) {
-          if (meta.version) setPackageVersion(meta.version);
-          if (meta.releaseNotes) setLocale({ releaseNotes: meta.releaseNotes });
-          if (meta.releaseUrl) setLocale({ releaseNotesUrl: meta.releaseUrl });
-          if (meta.releaseDate) setLocale({ releaseDate: meta.releaseDate });
-        } else {
-          applyRepoMetadata(meta);
-          setAutoFilled(true);
-        }
-      }
-      addToast("Installer added successfully", "success");
-      setUrl("");
-      setNestedRelativeFilePath("");
-      setNestedPortableAlias("");
-    } catch (e) { setError(String(e)); }
+      const { entry, metadata } = await invoke<AnalyzedInstaller>("analyze_installer", {
+        url: url.trim(), options: formOptions(), token: activeSessionToken ?? null,
+      });
+      addInstaller(entry);
+      setInstallerType(entry.installerType);
+      setArch(entry.architecture);
+      if (metadata) await applyMetadata(metadata);
+      addToast(t("installer.addedToast"), "success");
+      clearForm();
+    } catch (e) { setError(errorText(e)); }
     finally { setIsAnalyzing(false); }
   };
 
   const handleAddFromLocal = async () => {
     if (!localHash || !url.trim()) return;
     const trimmed = url.trim();
-    const finalType = localHash.detectedType || installerType;
-    const baseEntry: InstallerEntry = {
-      architecture: arch, installerType: finalType,
-      installerUrl: trimmed, installerSha256: localHash.sha256,
-      signatureSha256: localHash.signatureSha256 || undefined,
-      nestedInstallerType: finalType === "zip" && nestedRelativeFilePath ? nestedInstallerType : undefined,
-      nestedInstallerFiles: finalType === "zip" && nestedRelativeFilePath ? [{
-        relativeFilePath: nestedRelativeFilePath,
-        portableCommandAlias: nestedInstallerType === "portable" && nestedPortableAlias ? nestedPortableAlias : undefined,
-      }] : undefined,
-    };
-    const template = isUpdate ? pickInstallerTemplate(updateInstallerTemplates, arch, finalType) : null;
-    addInstaller(mergeTemplateFields(baseEntry, template));
+    try {
+      addInstaller(await invoke<InstallerEntry>("build_local_installer", {
+        url: trimmed, file: localHash, options: formOptions(),
+      }));
+    } catch (e) { setError(errorText(e)); return; }
 
     // Fetch repo metadata from the URL if it's a GitHub link
     if (trimmed.includes("github.com/")) {
       try {
-        const meta = await invoke<RepoMetadata>("fetch_repo_metadata", { url: trimmed, token: activeSessionToken ?? null });
-        if (meta) {
-          if (isUpdate) {
-            if (meta.version) setPackageVersion(meta.version);
-            if (meta.releaseNotes) setLocale({ releaseNotes: meta.releaseNotes });
-            if (meta.releaseUrl) setLocale({ releaseNotesUrl: meta.releaseUrl });
-          } else {
-            applyRepoMetadata(meta);
-            setAutoFilled(true);
-          }
-        }
+        await applyMetadata(await invoke<RepoMetadata>("fetch_repo_metadata", { url: trimmed, token: activeSessionToken ?? null }));
       } catch { /* metadata fetch failed — non-blocking */ }
     }
 
-    setLocalHash(null); setUrl("");
-    setNestedRelativeFilePath("");
-    setNestedPortableAlias("");
-    addToast("Installer added from local file", "success");
+    setLocalHash(null);
+    clearForm();
+    addToast(t("installer.addedLocalToast"), "success");
   };
 
   return (
@@ -282,11 +206,11 @@ export function StepInstaller() {
       {isUpdate && (loadingUpdateReleases || updateReleases.length > 0) && (
         <div className="space-y-2">
           <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <Github className="h-3 w-3" />Releases récentes
+            <Github className="h-3 w-3" />{t("installer.recentReleases")}
           </span>
           {loadingUpdateReleases ? (
             <div className="flex items-center gap-2 py-2 text-[11px] text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />Chargement des releases...
+              <Loader2 className="h-3 w-3 animate-spin" />{t("installer.loadingReleases")}
             </div>
           ) : (
             <div className="space-y-1.5 rounded-lg border border-border/50 bg-card/30 p-2.5">
@@ -295,17 +219,12 @@ export function StepInstaller() {
                   <span className="text-[10px] font-semibold text-muted-foreground">{release.tag}</span>
                   <div className="flex flex-wrap gap-1">
                     {release.assets.length === 0 ? (
-                      <span className="text-[10px] text-muted-foreground/60">Aucun asset</span>
+                      <span className="text-[10px] text-muted-foreground/60">{t("installer.noAssets")}</span>
                     ) : release.assets.map((asset) => (
                       <button
                         key={asset.downloadUrl}
-                        onClick={() => {
-                          setUrl(asset.downloadUrl);
-                          const detType = detectTypeFromName(asset.name);
-                          const detArch = detectArchFromName(asset.name);
-                          if (detType) setInstallerType(detType);
-                          if (detArch) setArch(detArch);
-                        }}
+                        onClick={() => selectAsset(asset)}
+
                         disabled={isAnalyzing}
                         className={cn(
                           "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
@@ -360,13 +279,8 @@ export function StepInstaller() {
                                 {release.assets.map((asset) => (
                                   <button
                                     key={asset.downloadUrl}
-                                    onClick={() => {
-                                      setUrl(asset.downloadUrl);
-                                      const detType = detectTypeFromName(asset.name);
-                                      const detArch = detectArchFromName(asset.name);
-                                      if (detType) setInstallerType(detType);
-                                      if (detArch) setArch(detArch);
-                                    }}
+                                    onClick={() => selectAsset(asset)}
+
                                     disabled={isAnalyzing}
                                     className={cn(
                                       "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
@@ -404,8 +318,11 @@ export function StepInstaller() {
                 <Link2 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary/60 transition-colors" />
                 <input
                   type="url" value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && !localHash && handleAnalyze()}
+                  onChange={(e) => {
+                    setUrl(e.target.value);
+                    // With a local file, the choices were made for that file.
+                    if (!localHash) forgetChoices();
+                  }}                  onKeyDown={(e) => e.key === "Enter" && !localHash && handleAnalyze()}
                   placeholder="https://github.com/user/repo/releases/download/v1.0/setup.exe"
                   className="h-10 w-full rounded-lg border border-border bg-background/50 pl-10 pr-4 text-[13px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all"
                 />
@@ -415,13 +332,13 @@ export function StepInstaller() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="flex items-center gap-1.5 text-[12px] font-medium text-foreground"><Cpu className="h-3 w-3" />{t("installer.architecture")}</label>
-                <select value={arch} onChange={(e) => setArch(e.target.value as Architecture)} className="h-9 w-full rounded-lg border border-border bg-background/50 px-3 text-[13px] focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all">
+                <select value={arch} onChange={(e) => { setArch(e.target.value as Architecture); chosenRef.current.arch = true; }} className="h-9 w-full rounded-lg border border-border bg-background/50 px-3 text-[13px] focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all">
                   {architectures.map((a) => <option key={a} value={a}>{a}</option>)}
                 </select>
               </div>
               <div className="space-y-1.5">
                 <label className="flex items-center gap-1.5 text-[12px] font-medium text-foreground"><Box className="h-3 w-3" />{t("installer.installerType")}</label>
-                <select value={installerType} onChange={(e) => setInstallerType(e.target.value as InstallerType)} className="h-9 w-full rounded-lg border border-border bg-background/50 px-3 text-[13px] focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all">
+                <select value={installerType} onChange={(e) => { setInstallerType(e.target.value as InstallerType); chosenRef.current.type = true; }} className="h-9 w-full rounded-lg border border-border bg-background/50 px-3 text-[13px] focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all">
                   {installerTypes.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
@@ -448,7 +365,7 @@ export function StepInstaller() {
                   <div className="space-y-1.5">
                     <label className="text-[12px] font-medium text-foreground">{t("installer.portableCommandAlias")}</label>
                     <input type="text" value={nestedPortableAlias} onChange={(e) => setNestedPortableAlias(e.target.value)}
-                      placeholder="e.g. myapp"
+                      placeholder={t("installer.aliasPlaceholder")}
                       className="h-9 w-full rounded-lg border border-border bg-background/50 px-3 text-[13px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all" />
                   </div>
                 )}
@@ -488,58 +405,44 @@ export function StepInstaller() {
         )}
       </div>
 
-      {manifest.installers.length > 0 && (() => {
-        const duplicateKeys = new Set<string>();
-        const seen = new Map<string, number>();
-        manifest.installers.forEach((inst, i) => {
-          const key = `${inst.architecture}|${inst.installerType}|${inst.scope || ""}`;
-          if (seen.has(key)) {
-            duplicateKeys.add(key);
-            seen.set(key, seen.get(key)!);
-          } else {
-            seen.set(key, i);
-          }
-        });
-        const hasDuplicates = duplicateKeys.size > 0;
-
-        return (
-          <div className="space-y-2.5 animate-fade-in">
-            <span className="text-[12px] font-medium text-muted-foreground">
-              {t("installer.added", { n: manifest.installers.length, s: manifest.installers.length > 1 ? "s" : "" })}
-            </span>
-            {hasDuplicates && (
-              <div className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 animate-fade-in">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                <span className="text-[11px] font-medium text-amber-400">{t("installer.duplicate")}</span>
-              </div>
-            )}
-            {manifest.installers.map((installer, index) => {
-              const isDuplicate = duplicateKeys.has(`${installer.architecture}|${installer.installerType}|${installer.scope || ""}`);
-              return (
-                <div key={index} className={cn("group flex items-start gap-3 rounded-lg border p-3.5 transition-colors", isDuplicate ? "border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10" : "border-border bg-card/30 hover:bg-card/60")}>
-                  <div className={cn("mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md", isDuplicate ? "bg-amber-500/15" : "bg-primary/8")}>
-                    {isDuplicate ? <AlertTriangle className="h-3.5 w-3.5 text-amber-500" /> : <Shield className="h-3.5 w-3.5 text-primary/70" />}
-                  </div>
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.architecture}</span>
-                      <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.installerType}</span>
-                      {installer.scope && <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.scope}</span>}
-                      {installer.signatureSha256 && <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">SIGNED</span>}
-                      {isDuplicate && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">DUPLICATE</span>}
-                    </div>
-                    <p className="truncate text-[12px] text-muted-foreground/70">{installer.installerUrl}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground select-all">{installer.installerSha256}</p>
-                  </div>
-                  <button onClick={() => removeInstaller(index)} className="mt-1 rounded-md p-1.5 text-muted-foreground opacity-0 transition-all group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+      {manifest.installers.length > 0 && (
+        <div className="space-y-2.5 animate-fade-in">
+          <span className="text-[12px] font-medium text-muted-foreground">
+            {t("installer.added", { n: manifest.installers.length, s: manifest.installers.length > 1 ? "s" : "" })}
+          </span>
+          {duplicates.includes(true) && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 animate-fade-in">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <span className="text-[11px] font-medium text-amber-400">{t("installer.duplicate")}</span>
+            </div>
+          )}
+          {manifest.installers.map((installer, index) => {
+            const isDuplicate = duplicates[index] ?? false;
+            return (
+              <div key={index} className={cn("group flex items-start gap-3 rounded-lg border p-3.5 transition-colors", isDuplicate ? "border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10" : "border-border bg-card/30 hover:bg-card/60")}>
+                <div className={cn("mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md", isDuplicate ? "bg-amber-500/15" : "bg-primary/8")}>
+                  {isDuplicate ? <AlertTriangle className="h-3.5 w-3.5 text-amber-500" /> : <Shield className="h-3.5 w-3.5 text-primary/70" />}
                 </div>
-              );
-            })}
-          </div>
-        );
-      })()}
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.architecture}</span>
+                    <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.installerType}</span>
+                    {installer.scope && <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", isDuplicate ? "bg-amber-500/15 text-amber-400" : "bg-secondary/80 text-secondary-foreground/70")}>{installer.scope}</span>}
+                    {installer.signatureSha256 && <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">{t("installer.signed")}</span>}
+                    {isDuplicate && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500">{t("installer.duplicateBadge")}</span>}
+                  </div>
+                  <p className="truncate text-[12px] text-muted-foreground/70">{installer.installerUrl}</p>
+                  <p className="font-mono text-[11px] text-muted-foreground select-all">{installer.installerSha256}</p>
+                  <InstallerArguments installer={installer} index={index} />
+                </div>
+                <button onClick={() => removeInstaller(index)} className="mt-1 rounded-md p-1.5 text-muted-foreground opacity-0 transition-all group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {autoFilled && (
         <div className="flex items-center gap-2 rounded-lg border border-primary/15 bg-primary/5 px-4 py-2.5 animate-fade-in">

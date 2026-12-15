@@ -1,6 +1,6 @@
 [package]
 name = "unicreate"
-version = "1.0.9"
+version = "1.1.0"
 description = "UniCreate - WinGet Manifest Creator GUI"
 authors = ["Drrakendu78"]
 edition = "2021"
@@ -10,12 +10,16 @@ name = "unicreate_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
+tauri = { version = "=3.0.0-alpha.7", features = [] }
+# Depending on this crate selects the CEF runtime (embedded Chromium) instead of
+# the system WebView2: tauri-build and the Tauri CLI detect it and ship the CEF
+# binary distribution with the app.
+tauri-runtime-cef = "=3.0.0-alpha.8"
+tauri-plugin-opener = "=3.0.0-alpha.3"
+tauri-plugin-dialog = "=3.0.0-alpha.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -28,6 +32,13 @@ dirs = "6.0"
 base64 = "0.22"
 zip = "2"
 keyring = { version = "3", features = ["windows-native"] }
+time = { version = "0.3", features = ["parsing"] }
+sys-locale = "0.3"
+# Readers for the installer formats (see installer_analysis.rs). Pure Rust, read-only use.
+inno = "0.7.6"
+nsis = "0.6.3"
+msi = "0.11.1"
+cab = "0.6.0"
 
 [target.'cfg(windows)'.dependencies]
 is_elevated = "0.1"

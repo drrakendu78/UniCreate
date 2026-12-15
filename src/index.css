@@ -64,6 +64,9 @@
     font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     overflow: hidden;
   }
+  html:lang(ja) body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo UI", system-ui, sans-serif;
+  }
   select, option {
     background-color: hsl(var(--card));
     color: hsl(var(--foreground));

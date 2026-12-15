@@ -11,7 +11,8 @@ import {
   ArrowLeft, Send, Loader2, ExternalLink, CheckCircle2,
   AlertCircle, Github, Package, FileCode, RotateCcw, Lock, Unlock, Copy, Check,
 } from "lucide-react";
-import { useT } from "@/lib/i18n";
+import { translate, useT } from "@/lib/i18n";
+import { errorText } from "@/lib/backend-errors";
 import { useSettingsStore } from "@/stores/settings-store";
 
 export function StepSubmit() {
@@ -48,7 +49,7 @@ export function StepSubmit() {
       }
       if (!hasSavedSession && isEphemeralSessionExpired()) {
         clearSession();
-        if (!cancelled) { setToken(""); setGithubUser(null); addToast("Session locked for security. Please sign in again.", "info"); }
+        if (!cancelled) { setToken(""); setGithubUser(null); addToast(translate("session.locked"), "info"); }
         return;
       }
       setToken(activeSessionToken);
@@ -110,14 +111,14 @@ export function StepSubmit() {
     setToken(""); setGithubUser(null);
     await invoke("clear_github_token").catch(() => {});
     clearSession();
-    addToast("Session disconnected.", "info");
+    addToast(t("session.disconnected"), "info");
   };
 
   const handleSubmit = async () => {
     const trimmedToken = token.trim();
     if (!trimmedToken) {
-      setError("No active GitHub session.");
-      addToast("Please sign in with GitHub first.", "info");
+      setError(t("submit.noSession"));
+      addToast(t("submit.signInFirst"), "info");
       return;
     }
     if (!hasSavedSession) touchEphemeralSession();
@@ -139,16 +140,16 @@ export function StepSubmit() {
       invoke("write_audit_log", {
         entry: `[${now}] user=${githubUser || "unknown"} package=${manifest.packageIdentifier} version=${manifest.packageVersion} pr=${url} type=${isUpdate ? "update" : "new"}`,
       }).catch(() => {});
-      addToast("Pull request created successfully.", "success");
+      addToast(t("submit.prCreatedToast"), "success");
     } catch (e) {
       const message = String(e);
-      setError(message);
+      setError(errorText(message));
       if (/(invalid token|http 401|401)/i.test(message)) {
         await invoke("clear_github_token").catch(() => {});
         clearSession(); setToken(""); setGithubUser(null);
-        addToast("Session expired. Please sign in again.", "info");
+        addToast(t("session.expired"), "info");
       } else {
-        addToast("Failed to create pull request.", "error");
+        addToast(t("submit.prFailedToast"), "error");
       }
     } finally {
       setIsSubmitting(false);

@@ -2,6 +2,8 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT}
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
+use crate::carried_fields::{InstallerFields, LocaleFields};
+use crate::winget_version;
 use crate::yaml_generator::{InstallerDefaults, InstallerSwitches, LocaleData, YamlFile};
 
 static PROXY_URL: Mutex<Option<String>> = Mutex::new(None);
@@ -27,7 +29,7 @@ pub struct GitHubUser {
     pub avatar_url: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Clone)]
 pub struct RecoveredPr {
     pub pr_url: String,
     pub title: String,
@@ -150,7 +152,7 @@ struct RefObject {
     sha: String,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoMetadata {
     pub owner: String,
@@ -566,7 +568,7 @@ fn extract_iso_date(iso: String) -> Option<String> {
     }
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingManifest {
     pub package_identifier: String,
@@ -589,13 +591,16 @@ pub struct ExistingManifest {
     pub release_notes: Option<String>,
     pub release_notes_url: Option<String>,
     pub package_locale: String,
+    #[serde(rename = "minimumOSVersion")]
     pub minimum_os_version: Option<String>,
     pub installer_defaults: Option<InstallerDefaults>,
     pub installer_templates: Vec<ExistingInstallerTemplate>,
     pub additional_locales: Vec<LocaleData>,
+    /// Of the default locale. Like the other ones, not shown in the app.
+    pub carried_fields: Option<LocaleFields>,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingInstallerTemplate {
     pub architecture: String,
@@ -607,6 +612,8 @@ pub struct ExistingInstallerTemplate {
     pub product_code: Option<String>,
     pub upgrade_behavior: Option<String>,
     pub elevation_requirement: Option<String>,
+    /// Only those the installer has itself: the shared ones are in the defaults.
+    pub carried_fields: Option<InstallerFields>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -630,6 +637,7 @@ struct YamlVersionManifest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct YamlInstallerManifest {
+    #[serde(rename = "MinimumOSVersion")]
     minimum_os_version: Option<String>,
     installer_locale: Option<String>,
     installer_type: Option<String>,
@@ -741,6 +749,24 @@ fn map_switches(value: Option<YamlInstallerSwitches>) -> Option<InstallerSwitche
     }
 }
 
+/// winget gives an installer each shared argument it does not set itself.
+fn merge_switches(own: Option<InstallerSwitches>, shared: Option<&InstallerSwitches>) -> Option<InstallerSwitches> {
+    let (Some(own), Some(shared)) = (&own, shared) else {
+        return own.or_else(|| shared.cloned());
+    };
+    let pick = |own: &Option<String>, shared: &Option<String>| own.as_ref().or(shared.as_ref()).cloned();
+    Some(InstallerSwitches {
+        silent: pick(&own.silent, &shared.silent),
+        silent_with_progress: pick(&own.silent_with_progress, &shared.silent_with_progress),
+        interactive: pick(&own.interactive, &shared.interactive),
+        install_location: pick(&own.install_location, &shared.install_location),
+        log: pick(&own.log, &shared.log),
+        upgrade: pick(&own.upgrade, &shared.upgrade),
+        custom: pick(&own.custom, &shared.custom),
+        repair: pick(&own.repair, &shared.repair),
+    })
+}
+
 fn has_installer_defaults(defaults: &InstallerDefaults) -> bool {
     defaults.installer_locale.is_some()
         || defaults.installer_type.is_some()
@@ -749,11 +775,12 @@ fn has_installer_defaults(defaults: &InstallerDefaults) -> bool {
         || defaults.install_modes.is_some()
         || defaults.upgrade_behavior.is_some()
         || defaults.elevation_requirement.is_some()
+        || defaults.carried_fields.is_some()
 }
 
 fn parse_locale_manifest(yaml: &str) -> Result<LocaleData, String> {
-    let parsed: YamlLocaleManifest = serde_yaml::from_str(yaml)
-        .map_err(|e| format!("Locale YAML parse error: {}", e))?;
+    let parse_error = |e| format!("Locale YAML parse error: {}", e);
+    let parsed: YamlLocaleManifest = serde_yaml::from_str(yaml).map_err(parse_error)?;
 
     Ok(LocaleData {
         package_locale: normalize_optional(parsed.package_locale)
@@ -776,6 +803,7 @@ fn parse_locale_manifest(yaml: &str) -> Result<LocaleData, String> {
         release_notes: normalize_optional(parsed.release_notes),
         release_notes_url: normalize_optional(parsed.release_notes_url),
         release_date: normalize_optional(parsed.release_date),
+        carried_fields: LocaleFields::from_yaml(yaml).map_err(parse_error)?,
     })
 }
 
@@ -804,6 +832,62 @@ async fn fetch_github_yaml_file(
         return Err("YAML file too large (max 512 KB)".to_string());
     }
     String::from_utf8(decoded).map_err(|e| format!("UTF-8 error: {}", e))
+}
+
+async fn list_folder(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    url: &str,
+) -> Result<Vec<GitHubContentItem>, String> {
+    let resp = client
+        .get(url)
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {}", e))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("GitHub API rate limit exceeded. Please sign in with GitHub to increase the limit.".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("GitHub API error (HTTP {})", status.as_u16()));
+    }
+    resp.json().await.map_err(|e| format!("Parse error: {}", e))
+}
+
+/// A package folder has a folder for each version, and one for each package whose identifier
+/// starts with its own: `Insiders` in `Microsoft/VisualStudioCode`. Their names do not always
+/// tell them apart (`22` is a package in `OpenJS/NodeJS`), but only a version has manifests.
+fn is_version_folder(files: &[GitHubContentItem], package_id: &str) -> bool {
+    let manifest = format!("{package_id}.yaml");
+    files.iter().any(|f| f.item_type == "file" && f.name.eq_ignore_ascii_case(&manifest))
+}
+
+/// How many folders are looked into to find the latest version. The first one is nearly always
+/// right: names without a number, as most packages have, come last.
+const MAX_VERSION_FOLDERS: usize = 20;
+
+/// The latest version among the content of a package folder, and the files of its manifest.
+async fn find_latest_version(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    package_url: &str,
+    package_id: &str,
+    content: &[GitHubContentItem],
+) -> Result<(String, Vec<GitHubContentItem>), String> {
+    let mut folders: Vec<&str> =
+        content.iter().filter(|item| item.item_type == "dir").map(|item| item.name.as_str()).collect();
+    folders.sort_by(|a, b| winget_version::compare(b, a));
+
+    for folder in folders.into_iter().take(MAX_VERSION_FOLDERS) {
+        // The name comes from the API: check it before using it in a URL.
+        validate_version(folder)?;
+        let files = list_folder(client, headers, &format!("{package_url}/{folder}")).await?;
+        if is_version_folder(&files, package_id) {
+            return Ok((folder.to_string(), files));
+        }
+    }
+    Err("No versions found".to_string())
 }
 
 pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> Result<ExistingManifest, String> {
@@ -871,32 +955,9 @@ pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> R
         .await
         .map_err(|_| format!("Package '{}' not found in winget-pkgs", package_id))?;
 
-    // Find latest version (last directory alphabetically)
-    let mut version_dirs: Vec<String> = versions
-        .iter()
-        .filter(|v| v.item_type == "dir")
-        .map(|v| v.name.clone())
-        .collect();
-    version_dirs.sort();
-
-    let latest_version = version_dirs
-        .last()
-        .ok_or_else(|| "No versions found".to_string())?
-        .clone();
-
-    // Validate version from API response before using in URL
-    validate_version(&latest_version)?;
-
+    let (latest_version, files) =
+        find_latest_version(&client, &headers, &dir_url, package_id, &versions).await?;
     let version_dir_url = format!("{}/{}", dir_url, latest_version);
-    let files: Vec<GitHubContentItem> = client
-        .get(&version_dir_url)
-        .headers(headers.clone())
-        .send()
-        .await
-        .map_err(|e| format!("Request failed: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("Parse error: {}", e))?;
 
     // Filter out file names with path traversal or unsafe characters
     let safe_name = |n: &str| -> bool {
@@ -923,25 +984,59 @@ pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> R
         .iter()
         .find(|f| safe_name(&f.name) && f.name.ends_with(".installer.yaml"));
 
-    let default_locale_from_version = if let Some(file) = version_file {
-        let version_file_url = format!("{}/{}", version_dir_url, file.name);
-        let version_yaml = fetch_github_yaml_file(&client, &headers, &version_file_url).await?;
-        let parsed_version: YamlVersionManifest = serde_yaml::from_str(&version_yaml)
-            .map_err(|e| format!("Version YAML parse error: {}", e))?;
-        normalize_optional(parsed_version.default_locale)
-    } else {
-        None
+    let version_yaml = match version_file {
+        Some(file) => {
+            Some(fetch_github_yaml_file(&client, &headers, &format!("{}/{}", version_dir_url, file.name)).await?)
+        }
+        None => None,
+    };
+    let installer_yaml = match installer_file {
+        Some(file) => {
+            Some(fetch_github_yaml_file(&client, &headers, &format!("{}/{}", version_dir_url, file.name)).await?)
+        }
+        None => None,
+    };
+    let mut locale_yamls = Vec::new();
+    for file in locale_files {
+        locale_yamls.push(
+            fetch_github_yaml_file(&client, &headers, &format!("{}/{}", version_dir_url, file.name)).await?,
+        );
+    }
+
+    read_existing_manifest(
+        package_id,
+        latest_version,
+        version_yaml.as_deref(),
+        installer_yaml.as_deref(),
+        &locale_yamls,
+    )
+}
+
+fn read_existing_manifest(
+    package_id: &str,
+    latest_version: String,
+    version_yaml: Option<&str>,
+    installer_yaml: Option<&str>,
+    locale_yamls: &[String],
+) -> Result<ExistingManifest, String> {
+    let default_locale_from_version = match version_yaml {
+        Some(yaml) => {
+            let parsed: YamlVersionManifest = serde_yaml::from_str(yaml)
+                .map_err(|e| format!("Version YAML parse error: {}", e))?;
+            normalize_optional(parsed.default_locale)
+        }
+        None => None,
     };
 
     let mut minimum_os_version = None;
     let mut installer_defaults = None;
     let mut installer_templates = Vec::new();
 
-    if let Some(file) = installer_file {
-        let installer_file_url = format!("{}/{}", version_dir_url, file.name);
-        let installer_yaml = fetch_github_yaml_file(&client, &headers, &installer_file_url).await?;
-        let parsed_installer: YamlInstallerManifest = serde_yaml::from_str(&installer_yaml)
-            .map_err(|e| format!("Installer YAML parse error: {}", e))?;
+    if let Some(yaml) = installer_yaml {
+        let parse_error = |e| format!("Installer YAML parse error: {}", e);
+        let parsed_installer: YamlInstallerManifest = serde_yaml::from_str(yaml).map_err(parse_error)?;
+        let (shared_fields, own_fields) =
+            InstallerFields::from_yaml(yaml, &latest_version).map_err(parse_error)?;
 
         minimum_os_version = normalize_optional(parsed_installer.minimum_os_version);
 
@@ -953,13 +1048,10 @@ pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> R
             install_modes: normalize_vec(parsed_installer.install_modes),
             upgrade_behavior: normalize_optional(parsed_installer.upgrade_behavior),
             elevation_requirement: normalize_optional(parsed_installer.elevation_requirement),
+            carried_fields: shared_fields,
         };
 
-        if has_installer_defaults(&defaults) {
-            installer_defaults = Some(defaults.clone());
-        }
-
-        for entry in parsed_installer.installers {
+        for (entry, carried_fields) in parsed_installer.installers.into_iter().zip(own_fields) {
             let architecture = entry.architecture.trim().to_string();
             if architecture.is_empty() {
                 continue;
@@ -968,31 +1060,30 @@ pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> R
             installer_templates.push(ExistingInstallerTemplate {
                 architecture,
                 installer_type: normalize_optional(entry.installer_type)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.installer_type.clone())),
+                    .or_else(|| defaults.installer_type.clone()),
                 installer_locale: normalize_optional(entry.installer_locale)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.installer_locale.clone())),
-                scope: normalize_optional(entry.scope)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.scope.clone())),
-                installer_switches: map_switches(entry.installer_switches)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.installer_switches.clone())),
+                    .or_else(|| defaults.installer_locale.clone()),
+                scope: normalize_optional(entry.scope).or_else(|| defaults.scope.clone()),
+                installer_switches: merge_switches(
+                    map_switches(entry.installer_switches),
+                    defaults.installer_switches.as_ref(),
+                ),
                 install_modes: normalize_vec(entry.install_modes)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.install_modes.clone())),
+                    .or_else(|| defaults.install_modes.clone()),
                 product_code: normalize_optional(entry.product_code),
                 upgrade_behavior: normalize_optional(entry.upgrade_behavior)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.upgrade_behavior.clone())),
+                    .or_else(|| defaults.upgrade_behavior.clone()),
                 elevation_requirement: normalize_optional(entry.elevation_requirement)
-                    .or_else(|| installer_defaults.as_ref().and_then(|d| d.elevation_requirement.clone())),
+                    .or_else(|| defaults.elevation_requirement.clone()),
+                carried_fields,
             });
         }
+
+        installer_defaults = Some(defaults).filter(has_installer_defaults);
     }
 
-    let mut locale_items = Vec::new();
-    for locale_file in locale_files {
-        let locale_file_url = format!("{}/{}", version_dir_url, locale_file.name);
-        let locale_yaml = fetch_github_yaml_file(&client, &headers, &locale_file_url).await?;
-        let locale = parse_locale_manifest(&locale_yaml)?;
-        locale_items.push(locale);
-    }
+    let locale_items =
+        locale_yamls.iter().map(|yaml| parse_locale_manifest(yaml)).collect::<Result<Vec<_>, _>>()?;
 
     let default_locale_hint = default_locale_from_version
         .or_else(|| locale_items.first().map(|l| l.package_locale.clone()))
@@ -1035,6 +1126,7 @@ pub async fn fetch_existing_manifest(package_id: &str, token: Option<&str>) -> R
         installer_defaults,
         installer_templates,
         additional_locales,
+        carried_fields: default_locale.carried_fields.clone(),
     })
 }
 
@@ -1488,10 +1580,10 @@ pub async fn poll_device_flow(device_code: &str) -> Result<String, String> {
     match data.error.as_deref() {
         Some("authorization_pending") => Err("pending".to_string()),
         Some("slow_down") => Err("slow_down".to_string()),
-        Some("expired_token") => Err("Le code a expiré, veuillez réessayer.".to_string()),
-        Some("access_denied") => Err("Accès refusé par l'utilisateur.".to_string()),
-        Some(_) => Err("Erreur d'authentification inattendue. Veuillez réessayer.".to_string()),
-        None => Err("Réponse inattendue de GitHub".to_string()),
+        Some("expired_token") => Err("The code has expired. Please try again.".to_string()),
+        Some("access_denied") => Err("Access was denied by the user.".to_string()),
+        Some(_) => Err("Unexpected authentication error. Please try again.".to_string()),
+        None => Err("Unexpected response from GitHub".to_string()),
     }
 }
 
@@ -1566,6 +1658,9 @@ pub async fn fetch_user_repos(token: &str, limit: u32) -> Result<Vec<UserRepoInf
 pub struct ReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
+    /// What the file name says.
+    pub detected_type: Option<String>,
+    pub detected_arch: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1637,6 +1732,8 @@ pub async fn fetch_repo_releases(owner: &str, repo: &str, count: u32) -> Result<
                     }
                 })
                 .map(|a| ReleaseAssetInfo {
+                    detected_type: crate::hash::detect_installer_type(&a.name),
+                    detected_arch: crate::hash::detect_architecture(&a.name),
                     name: a.name,
                     download_url: a.browser_download_url,
                 })
@@ -1696,6 +1793,35 @@ fn validate_version(v: &str) -> Result<(), String> {
         return Err("Version contains invalid characters".to_string());
     }
     Ok(())
+}
+
+/// winget-pkgs has two manifest roots: `fonts` only accepts InstallerType `font`
+/// (or `zip` with NestedInstallerType `font`), and `manifests` rejects `font`.
+/// See microsoft/winget-pkgs doc/Policies.md.
+fn manifest_root_folder(yaml_files: &[YamlFile]) -> &'static str {
+    let is_font = yaml_files.iter().any(|file| {
+        if !file.file_name.to_ascii_lowercase().ends_with(".installer.yaml") {
+            return false;
+        }
+        file.content.lines().any(|line| {
+            let line = line.trim_start().trim_start_matches("- ").trim();
+            match line.split_once(':') {
+                Some((key, value)) => {
+                    matches!(key.trim(), "InstallerType" | "NestedInstallerType")
+                        && value
+                            .trim()
+                            .trim_matches(|c| c == '\'' || c == '"')
+                            .eq_ignore_ascii_case("font")
+                }
+                None => false,
+            }
+        })
+    });
+    if is_font {
+        "fonts"
+    } else {
+        "manifests"
+    }
 }
 
 pub async fn submit_manifest(
@@ -1760,7 +1886,8 @@ pub async fn submit_manifest(
     let first_letter = segments[0].chars().next().unwrap_or('_').to_lowercase().to_string();
     let package_path = segments.join("/");
 
-    let base_path = format!("manifests/{}/{}/{}", first_letter, package_path, version);
+    let root = manifest_root_folder(yaml_files);
+    let base_path = format!("{}/{}/{}/{}", root, first_letter, package_path, version);
 
     let mut tree_entries = Vec::new();
     for file in yaml_files {
@@ -1867,4 +1994,283 @@ pub async fn submit_manifest(
         .map_err(|e| format!("PR parse: {}", e))?;
 
     Ok(pr.html_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::installer_entry::{build_entry, EntryOptions};
+    use crate::manifest_edit::manifest_for_update;
+    use crate::yaml_generator::generate_yaml;
+
+    fn items(item_type: &str, names: &[&str]) -> Vec<GitHubContentItem> {
+        names.iter().map(|name| GitHubContentItem { name: name.to_string(), item_type: item_type.into() }).collect()
+    }
+
+    /// Serves the content of package folders as the GitHub API does, at `/<folder>`.
+    async fn serve_folders(folders: &'static [(&'static str, &'static str, &'static str)]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let length = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let (status, body) = match folders.iter().find(|(folder, ..)| path == format!("/{folder}")) {
+                    Some((_, item_type, name)) => ("200 OK", format!(r#"[{{"type":"{item_type}","name":"{name}"}}]"#)),
+                    None => ("403 Forbidden", "{}".to_string()),
+                };
+                let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    async fn latest(address: &str, folders: &[&str]) -> Result<String, String> {
+        let mut content = items("dir", folders);
+        content.extend(items("file", &["9.9"]));
+        find_latest_version(&reqwest::Client::new(), &HeaderMap::new(), address, "A.App", &content)
+            .await
+            .map(|(version, _)| version)
+    }
+
+    #[tokio::test]
+    async fn the_latest_version_is_not_the_folder_of_another_package() {
+        let address = serve_folders(&[
+            ("22", "dir", "22.1.0"),
+            ("1.9", "file", "A.App.yaml"),
+            ("1.10", "file", "a.app.yaml"),
+            ("CLI", "dir", "1.200"),
+            ("Insiders", "dir", "1.200"),
+        ])
+        .await;
+        assert_eq!(latest(&address, &["1.10", "1.9", "CLI", "Insiders"]).await.unwrap(), "1.10");
+        // A package named with a number, A.App.22, is above the versions of this one.
+        assert_eq!(latest(&address, &["1.10", "1.9", "22"]).await.unwrap(), "1.10");
+        assert_eq!(latest(&address, &["22", "CLI"]).await.unwrap_err(), "No versions found");
+        assert_eq!(latest(&address, &[]).await.unwrap_err(), "No versions found");
+        // The limit of the API must not make an older version look like the latest.
+        assert!(latest(&address, &["1.11", "1.10"]).await.unwrap_err().contains("rate limit"));
+    }
+
+    #[test]
+    fn a_version_folder_has_the_manifest_of_the_package() {
+        assert!(is_version_folder(&items("file", &["A.App.installer.yaml", "A.App.yaml"]), "a.app"));
+        assert!(!is_version_folder(&items("file", &["A.App.Beta.yaml"]), "A.App"));
+        assert!(!is_version_folder(&items("dir", &["1.0", "A.App.yaml"]), "A.App"));
+    }
+
+    const INSTALLER: &str = r#"PackageIdentifier: A.App
+PackageVersion: "1.9"
+MinimumOSVersion: 10.0.0.0
+InstallerSwitches:
+  Silent: /quietly
+  Log: /log <LOGPATH>
+Commands:
+- app
+FileExtensions:
+- "001"
+- 7z
+ReleaseDate: 2026-11-07
+Installers:
+- Architecture: x64
+  InstallerType: exe
+  InstallerUrl: https://e.com/old.exe
+  InstallerSha256: 1111
+  InstallerSwitches:
+    Custom: /custom
+  ProductCode: App
+- Architecture: x64
+  InstallerType: wix
+  InstallerUrl: https://e.com/old.msi
+  InstallerSha256: 2222
+  ProductCode: '{2222}'
+  AppsAndFeaturesEntries:
+  - DisplayName: App 1.9
+    DisplayVersion: 1.9.0.0
+    ProductCode: '{2222}'
+    UpgradeCode: '{3333}'
+  InstallationMetadata:
+    DefaultInstallLocation: '%ProgramFiles%\App'
+ManifestType: installer
+ManifestVersion: 1.28.0
+"#;
+
+    const LOCALE: &str = "PackageLocale: en-US
+Publisher: A
+PackageName: App
+License: MIT
+ShortDescription: An app
+ReleaseNotes: Old notes
+ReleaseNotesUrl: https://e.com/old
+Documentations:
+- DocumentLabel: FAQ
+  DocumentUrl: https://e.com/faq
+";
+
+    const OTHER_LOCALE: &str = "PackageLocale: zh-CN
+PackageUrl: https://e.com/zh
+ShortDescription: 软件
+ReleaseNotes: Old notes
+ReleaseNotesUrl: https://e.com/old
+ReleaseDate: 2026-11-07
+Documentations:
+- DocumentLabel: 常见问题
+  DocumentUrl: https://e.com/zh/faq
+";
+
+    fn update(installer_yaml: &str, files: &[&str]) -> Vec<YamlFile> {
+        let existing = read_existing_manifest(
+            "A.App",
+            "1.9".into(),
+            Some("DefaultLocale: en-US\n"),
+            Some(installer_yaml),
+            &[OTHER_LOCALE.to_string(), LOCALE.to_string()],
+        )
+        .unwrap();
+        // The app keeps the manifest as JSON between the steps.
+        let existing: ExistingManifest = serde_json::from_str(&serde_json::to_string(&existing).unwrap()).unwrap();
+        let options = EntryOptions {
+            architecture: "x64".into(),
+            installer_type: "exe".into(),
+            templates: existing.installer_templates.clone(),
+            ..Default::default()
+        };
+        let mut manifest = manifest_for_update(existing);
+        manifest.package_version = "1.10".into();
+        for file in files {
+            let hash = crate::hash::HashResult::for_test(file, Default::default());
+            let entry = build_entry(&format!("https://e.com/{file}"), &hash, &hash.analysis, &options);
+            manifest.installers.push(serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap());
+        }
+        generate_yaml(&serde_json::from_str(&serde_json::to_string(&manifest).unwrap()).unwrap())
+    }
+
+    fn content<'a>(files: &'a [YamlFile], end: &str) -> &'a str {
+        &files.iter().find(|f| f.file_name.ends_with(end)).unwrap().content
+    }
+
+    #[test]
+    fn an_update_keeps_the_fields_the_app_does_not_show() {
+        let files = update(INSTALLER, &["new.exe", "new.msi"]);
+        let yaml = content(&files, ".installer.yaml");
+        assert!(yaml.contains("\nCommands:\n- app\nFileExtensions:\n- '001'\n- 7z\nInstallers:\n"), "{yaml}");
+
+        let (exe, msi) = yaml.split_once("new.msi").unwrap();
+        assert!(!exe.contains("AppsAndFeaturesEntries") && !exe.contains("InstallationMetadata"), "{yaml}");
+        assert!(
+            msi.contains(
+                "  AppsAndFeaturesEntries:\n  - UpgradeCode: '{3333}'\n  InstallationMetadata:\n    DefaultInstallLocation: '%ProgramFiles%\\App'\n"
+            ),
+            "{yaml}"
+        );
+        assert!(content(&files, ".locale.en-US.yaml")
+            .contains("\nDocumentations:\n- DocumentLabel: FAQ\n  DocumentUrl: https://e.com/faq\n"));
+        assert!(content(&files, ".locale.zh-CN.yaml")
+            .contains("\nDocumentations:\n- DocumentLabel: 常见问题\n  DocumentUrl: https://e.com/zh/faq\n"));
+    }
+
+    #[test]
+    fn an_update_drops_what_belongs_to_the_previous_version() {
+        for file in update(INSTALLER, &["new.exe", "new.msi"]) {
+            for old in [
+                "ReleaseDate", "ReleaseNotes", "ProductCode", "DisplayVersion", "DisplayName", "1111", "2222", "1.9", "old",
+            ] {
+                assert!(!file.content.contains(old), "{old} in {}:\n{}", file.file_name, file.content);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_arguments_are_merged_with_those_of_the_installer() {
+        let files = update(INSTALLER, &["new.exe"]);
+        let yaml = content(&files, ".installer.yaml");
+        assert!(yaml.contains("\nInstallerSwitches:\n  Silent: /quietly\n  Log: /log <LOGPATH>\n"), "{yaml}");
+        assert!(yaml.contains("    Silent: /quietly\n") && yaml.contains("    Custom: /custom\n"), "{yaml}");
+    }
+
+    #[test]
+    fn the_installer_inside_an_archive_is_kept_unless_its_path_has_the_version() {
+        let zip = |path: &str| {
+            format!(
+                "InstallerType: zip\nInstallers:\n- Architecture: x64\n  NestedInstallerType: portable\n  NestedInstallerFiles:\n  - RelativeFilePath: {path}\n    PortableCommandAlias: app\n"
+            )
+        };
+        let files = update(&zip("bin/app.exe"), &["new.zip"]);
+        assert!(content(&files, ".installer.yaml").contains(
+            "  NestedInstallerType: portable\n  NestedInstallerFiles:\n  - RelativeFilePath: bin/app.exe\n    PortableCommandAlias: app\n"
+        ));
+        let files = update(&zip("app-1.9/app.exe"), &["new.zip"]);
+        assert!(!content(&files, ".installer.yaml").contains("RelativeFilePath"));
+    }
+
+    #[test]
+    fn a_translation_has_no_empty_fields() {
+        let files = update(INSTALLER, &["new.exe"]);
+        let yaml = content(&files, ".locale.zh-CN.yaml");
+        for key in ["Publisher:", "PackageName:", "License:", "''"] {
+            assert!(!yaml.contains(key), "{key}\n{yaml}");
+        }
+        assert!(yaml.contains("\nPackageUrl: https://e.com/zh\nShortDescription: 软件\n"), "{yaml}");
+    }
+
+    /// Needs the network and winget: `cargo test --lib -- --ignored published_packages`.
+    /// The manifests are written to `target/published-packages`.
+    #[tokio::test]
+    #[ignore]
+    async fn published_packages_make_valid_updates() {
+        let analysis = |tool: &str, scope: Option<&str>| crate::installer_analysis::InstallerAnalysis {
+            technology: Some(tool.into()),
+            scope: scope.map(Into::into),
+            ..Default::default()
+        };
+        let packages = [
+            (
+                "7zip.7zip",
+                vec![
+                    ("7z-x64.exe", analysis("exe", None)),
+                    ("7z-x86.exe", analysis("exe", None)),
+                    ("7z-arm64.exe", analysis("exe", None)),
+                    ("7z-x64.msi", analysis("wix", Some("machine"))),
+                    ("7z-x86.msi", analysis("wix", Some("machine"))),
+                ],
+            ),
+            (
+                "Microsoft.VisualStudioCode",
+                vec![
+                    ("VSCodeUserSetup-x64.exe", analysis("inno", Some("user"))),
+                    ("VSCodeSetup-x64.exe", analysis("inno", Some("machine"))),
+                    ("VSCodeUserSetup-arm64.exe", analysis("inno", Some("user"))),
+                ],
+            ),
+        ];
+        for (package_id, installers) in packages {
+            let existing = fetch_existing_manifest(package_id, None).await.unwrap();
+            println!("{package_id} {}", existing.latest_version);
+            let options = EntryOptions { templates: existing.installer_templates.clone(), ..Default::default() };
+            let mut manifest = manifest_for_update(existing);
+            manifest.package_version = "9999.1".into();
+            for (index, (name, analysis)) in installers.into_iter().enumerate() {
+                let mut hash = crate::hash::HashResult::for_test(name, analysis);
+                hash.sha256 = format!("{index:064}");
+                manifest.installers.push(build_entry(&format!("https://e.com/{name}"), &hash, &hash.analysis, &options));
+            }
+
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/published-packages").join(package_id);
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in generate_yaml(&manifest) {
+                std::fs::write(folder.join(file.file_name), file.content).unwrap();
+            }
+            let result = std::process::Command::new("winget")
+                .args(["validate", "--disable-interactivity", "--manifest"])
+                .arg(&folder)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{package_id}: {}", String::from_utf8_lossy(&result.stdout));
+        }
+    }
 }
