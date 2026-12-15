@@ -61,7 +61,7 @@ export function Settings() {
   const setStep = useManifestStore((s) => s.setStep);
   const {
     activeSessionToken, savedSessionUser, savedSessionAvatar,
-    hasSavedSession, clearSession,
+    hasSavedSession, signOut,
   } = useAuthSessionStore();
   const { submissions, recentPackageIds, clearHistory } = useHistoryStore();
   const {
@@ -85,8 +85,7 @@ export function Settings() {
   const isConnected = !!activeSessionToken && !!savedSessionUser;
 
   const handleDisconnect = async () => {
-    await invoke("clear_github_token").catch(() => {});
-    clearSession();
+    await signOut();
     setConfirmDisconnect(false);
     addToast(t("session.disconnected"), "info");
   };
@@ -165,8 +164,7 @@ export function Settings() {
           <Toggle checked={neverSaveSession} onChange={async (val) => {
             setNeverSaveSession(val);
             if (val && hasSavedSession) {
-              await invoke("clear_github_token").catch(() => {});
-              clearSession();
+              await signOut();
               addToast(t("session.disconnected"), "info");
             }
           }} />

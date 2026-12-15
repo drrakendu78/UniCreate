@@ -249,7 +249,7 @@ export interface UserRepoInfo {
 export interface ReleaseAssetInfo {
   name: string;
   downloadUrl: string;
-  detectedType: InstallerType | null;
+  detectedType: InstallerType;
   detectedArch: Architecture | null;
 }
 
@@ -275,30 +275,12 @@ export interface RepoMetadata {
 export interface ExistingManifest {
   packageIdentifier: string;
   latestVersion: string;
-  publisher: string;
-  packageName: string;
-  license: string;
-  shortDescription: string;
-  description: string | null;
-  publisherUrl: string | null;
-  publisherSupportUrl: string | null;
-  packageUrl: string | null;
-  licenseUrl: string | null;
-  privacyUrl: string | null;
-  copyright: string | null;
-  copyrightUrl: string | null;
-  author: string | null;
-  moniker: string | null;
-  tags: string[];
-  releaseNotes: string | null;
-  releaseNotesUrl: string | null;
-  packageLocale: string;
+  /** The default locale. */
+  locale: LocaleData;
   minimumOSVersion: string | null;
   installerDefaults: InstallerDefaults | null;
   installerTemplates: InstallerTemplateEntry[];
   additionalLocales: LocaleData[];
-  /** Of the default locale. */
-  carriedFields: CarriedFields | null;
 }
 
 export interface AppUpdateInfo {
@@ -306,7 +288,6 @@ export interface AppUpdateInfo {
   latestVersion: string;
   hasUpdate: boolean;
   releaseNotes: string | null;
-  releaseUrl: string;
   publishedAt: string | null;
   downloadUrl: string | null;
   downloadName: string | null;

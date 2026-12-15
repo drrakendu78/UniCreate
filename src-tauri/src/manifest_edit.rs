@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::github::{ExistingManifest, RepoMetadata};
+use crate::github::{validate_package_id, ExistingManifest, RepoMetadata};
 use crate::installer_entry::find_duplicates;
 use crate::yaml_generator::{LocaleData, ManifestData};
 
@@ -96,43 +96,18 @@ pub fn apply_repo_metadata(
 
 /// Starts the manifest of a new version from the published one.
 pub fn manifest_for_update(existing: ExistingManifest) -> ManifestData {
-    let mut additional_locales = existing.additional_locales;
-    for locale in &mut additional_locales {
-        // As for the default locale below.
-        locale.release_notes = None;
-        locale.release_notes_url = None;
-        locale.release_date = None;
-    }
+    // Release details describe the published version, not the new one.
+    let without_release =
+        |locale| LocaleData { release_notes: None, release_notes_url: None, release_date: None, ..locale };
+    let additional_locales: Vec<LocaleData> = existing.additional_locales.into_iter().map(without_release).collect();
     ManifestData {
         package_identifier: existing.package_identifier,
         package_version: String::new(),
-        default_locale: existing.package_locale.clone(),
+        default_locale: existing.locale.package_locale.clone(),
         minimum_os_version: existing.minimum_os_version,
         installer_defaults: existing.installer_defaults,
         installers: Vec::new(),
-        locale: LocaleData {
-            package_locale: existing.package_locale,
-            publisher: existing.publisher,
-            publisher_url: existing.publisher_url,
-            publisher_support_url: existing.publisher_support_url,
-            privacy_url: existing.privacy_url,
-            author: existing.author,
-            package_name: existing.package_name,
-            package_url: existing.package_url,
-            license: existing.license,
-            license_url: existing.license_url,
-            copyright: existing.copyright,
-            copyright_url: existing.copyright_url,
-            short_description: existing.short_description,
-            description: existing.description,
-            moniker: existing.moniker,
-            tags: Some(existing.tags).filter(|tags| !tags.is_empty()),
-            // Release details describe the published version, not the new one.
-            release_notes: None,
-            release_notes_url: None,
-            release_date: None,
-            carried_fields: existing.carried_fields,
-        },
+        locale: without_release(existing.locale),
         additional_locales: Some(additional_locales).filter(|l| !l.is_empty()),
     }
 }
@@ -147,13 +122,6 @@ pub struct ManifestCheck {
     pub duplicate_installers: Vec<bool>,
 }
 
-fn is_package_id(id: &str) -> bool {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    id.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && id.chars().all(allowed)
-        && id.char_indices().any(|(at, c)| c == '.' && at > 0 && at + 1 < id.len())
-}
-
 pub fn check_manifest(manifest: &ManifestData) -> ManifestCheck {
     // Counted like the counters next to the fields, in UTF-16 units.
     let fits = |text: &str, max: usize| text.encode_utf16().count() <= max;
@@ -162,7 +130,7 @@ pub fn check_manifest(manifest: &ManifestData) -> ManifestCheck {
 
     let locale = &manifest.locale;
     let tags = locale.tags.as_deref().unwrap_or_default();
-    let package_id_valid = is_package_id(&manifest.package_identifier);
+    let package_id_valid = validate_package_id(&manifest.package_identifier).is_ok();
     ManifestCheck {
         package_id_valid,
         metadata_complete: package_id_valid
@@ -212,25 +180,6 @@ pub fn find_github_repo(locale: &LocaleData) -> Option<GitHubRepoName> {
         let repo = if lower.ends_with(".git") { &repo[..repo.len() - 4] } else { repo };
         Some(GitHubRepoName { owner: owner.to_string(), repo: repo.to_string() })
     })
-}
-
-/// `Publisher.Package` from a link to a package folder in winget-pkgs.
-pub fn parse_winget_pkgs_url(url: &str) -> Option<String> {
-    let path = url.split(['?', '#']).next()?.trim();
-    let parts: Vec<&str> = path.split('/').collect();
-    let at = parts.iter().position(|part| part.ends_with("winget-pkgs"))?;
-    match parts.get(at + 1..at + 7)? {
-        [kind, branch, "manifests", letter, publisher, package]
-            if matches!(*kind, "tree" | "blob")
-                && !branch.is_empty()
-                && letter.chars().count() == 1
-                && !publisher.is_empty()
-                && !package.is_empty() =>
-        {
-            Some(format!("{publisher}.{package}"))
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -295,11 +244,16 @@ mod tests {
 
     #[test]
     fn package_identifiers() {
-        for id in ["A.B", "Mozilla.Firefox", "7zip.7zip", "a-b_c.d.e", "a..b"] {
-            assert!(is_package_id(id), "{id}");
+        let mut m = manifest();
+        let mut is_valid = |id: &str| {
+            m.package_identifier = id.into();
+            check_manifest(&m).package_id_valid
+        };
+        for id in ["A.B", "Mozilla.Firefox", "7zip.7zip", "a-b_c.d.e", "Notepad++.Notepad++"] {
+            assert!(is_valid(id), "{id}");
         }
-        for id in ["", "A", "A.", ".B", "-a.b", "A B.C", "Ä.B", "A.B/c"] {
-            assert!(!is_package_id(id), "{id}");
+        for id in ["", "A", "A.", ".B", "a..b", "A B.C", "A.B/c"] {
+            assert!(!is_valid(id), "{id}");
         }
     }
 
@@ -324,15 +278,5 @@ mod tests {
         assert_eq!(find_github_repo(&locale), Some(GitHubRepoName { owner: "Some".into(), repo: "Repo".into() }));
         locale.license_url = Some("https://github.com/a/b/blob/main/LICENSE".into());
         assert_eq!(find_github_repo(&locale).unwrap().repo, "b");
-    }
-
-    #[test]
-    fn winget_pkgs_links() {
-        let base = "https://github.com/microsoft/winget-pkgs";
-        let id = |path: &str| parse_winget_pkgs_url(&format!("{base}{path}"));
-        assert_eq!(id("/tree/master/manifests/m/Mozilla/Firefox").as_deref(), Some("Mozilla.Firefox"));
-        assert_eq!(id("/blob/master/manifests/m/Mozilla/Firefox/1.0/x.yaml").as_deref(), Some("Mozilla.Firefox"));
-        assert_eq!(id("/tree/master/manifests/m/Mozilla"), None);
-        assert_eq!(id("/pull/1"), None);
     }
 }

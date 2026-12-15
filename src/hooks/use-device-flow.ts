@@ -15,7 +15,7 @@ interface DeviceFlowState {
 }
 
 export function useDeviceFlow(rememberSession: boolean) {
-  const { setSession } = useAuthSessionStore();
+  const { setSession, setSignInOpen } = useAuthSessionStore();
   const addToast = useToastStore((s) => s.addToast);
 
   const [state, setState] = useState<DeviceFlowState>({
@@ -38,16 +38,15 @@ export function useDeviceFlow(rememberSession: boolean) {
         const accessToken = await invoke<string>("poll_device_flow", { deviceCode });
         pollingRef.current = false;
         setState({ flow: null, polling: false, error: null, copied: false });
+        setSignInOpen(false);
 
         const user = await invoke<GitHubUser>("authenticate_github", { token: accessToken }).catch(() => null);
 
-        if (rememberRef.current) {
-          const stored = await invoke("store_github_token", { token: accessToken }).then(() => true).catch(() => false);
-          setSession(accessToken, user?.login ?? null, user?.avatarUrl ?? null, stored);
-          if (!stored) addToast(translate("session.notPersisted"), "info");
-        } else {
-          setSession(accessToken, user?.login ?? null, user?.avatarUrl ?? null, false);
-        }
+        const remember = rememberRef.current;
+        const stored = remember
+          && await invoke("store_github_token", { token: accessToken }).then(() => true).catch(() => false);
+        setSession(accessToken, user?.login ?? null, user?.avatarUrl ?? null, stored);
+        if (remember && !stored) addToast(translate("session.notPersisted"), "info");
 
         addToast(translate("session.connectedAs", { user: user?.login ?? translate("session.githubUser") }), "success");
         return;
@@ -60,7 +59,7 @@ export function useDeviceFlow(rememberSession: boolean) {
         return;
       }
     }
-  }, [setSession, addToast]);
+  }, [setSession, setSignInOpen, addToast]);
 
   const start = useCallback(async () => {
     setState((s) => ({ ...s, error: null }));

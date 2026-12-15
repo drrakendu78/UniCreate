@@ -146,7 +146,7 @@ fn version_url(url: &Url) -> Option<String> {
 /// The architecture in the folders or the query of a URL, for a file whose name has none.
 pub fn architecture(url: &Url) -> Option<&'static str> {
     let parts = url_parts(url);
-    let text = format!("{}/{}", parts.path.join("/"), parts.query).to_ascii_lowercase();
+    let text = format!("{}/{}", parts.path.join("/"), parts.query).to_ascii_lowercase().replace("x86_64", "x64");
     let has = |names: &[&str]| text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| names.contains(&word));
     if has(&["arm64", "aarch64"]) {
         Some("arm64")

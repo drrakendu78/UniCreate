@@ -1,10 +1,11 @@
-use reqwest;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use futures_util::StreamExt;
 
 use crate::installer_analysis::{analyze_file, InstallerAnalysis};
 use crate::latest_url::{self, InstallerUrl};
@@ -42,28 +43,21 @@ impl HashResult {
     }
 }
 
+/// A new name in the temp folder.
+pub fn temp_path() -> PathBuf {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("unicreate_{}_{time}_{count}.tmp", std::process::id()))
+}
+
 /// A file in the temp folder, deleted when it goes out of scope.
 struct TempFile(PathBuf);
 
 impl TempFile {
     fn create() -> Result<(Self, std::fs::File), String> {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let unique_id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "unicreate_{}_{}_{}.tmp",
-            std::process::id(),
-            unique_id,
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("Temp file error: {}", e))?;
+        let path = temp_path();
+        let file = std::fs::File::create_new(&path).map_err(|e| format!("Temp file error: {}", e))?;
         Ok((Self(path), file))
     }
 }
@@ -75,81 +69,67 @@ impl Drop for TempFile {
 }
 
 pub fn detect_installer_type(filename: &str) -> Option<String> {
-    let lower = filename.to_lowercase();
-    if lower.ends_with(".msi") {
-        Some("msi".to_string())
-    } else if lower.ends_with(".msix") || lower.ends_with(".msixbundle") || lower.ends_with(".appx") {
-        Some("msix".to_string())
-    } else if lower.contains("portable") && lower.ends_with(".exe") {
-        Some("portable".to_string())
-    } else if lower.ends_with(".exe") {
-        Some("exe".to_string())
-    } else if lower.ends_with(".zip") {
-        Some("zip".to_string())
-    } else if lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc") {
-        Some("font".to_string())
+    let name = filename.to_lowercase();
+    let is = |extensions: &[&str]| extensions.iter().any(|extension| name.ends_with(extension));
+    let kind = if is(&[".msi"]) {
+        "msi"
+    } else if is(&[".msix", ".msixbundle", ".appx"]) {
+        "msix"
+    } else if is(&[".exe"]) {
+        if name.contains("portable") { "portable" } else { "exe" }
+    } else if is(&[".zip"]) {
+        "zip"
+    } else if is(&[".ttf", ".otf", ".ttc"]) {
+        "font"
     } else {
-        None
-    }
+        return None;
+    };
+    Some(kind.to_string())
 }
 
 pub fn detect_architecture(filename: &str) -> Option<String> {
-    let lower = filename.to_lowercase();
-    if lower.contains("arm64") || lower.contains("aarch64") {
-        Some("arm64".to_string())
-    } else if lower.contains("x64") || lower.contains("amd64") || lower.contains("win64") || lower.contains("x86_64") {
-        Some("x64".to_string())
-    } else if lower.contains("x86") || lower.contains("win32") || lower.contains("ia32") || lower.contains("i686") || lower.contains("i386") {
-        Some("x86".to_string())
-    } else if lower.contains("arm") {
-        Some("arm".to_string())
-    } else {
-        None
-    }
+    let name = filename.to_lowercase();
+    [
+        ("arm64", &["arm64", "aarch64"][..]),
+        ("x64", &["x64", "amd64", "win64", "x86_64", "x86-64"]),
+        ("x86", &["x86", "win32", "ia32", "i686", "i386"]),
+        ("arm", &["arm"]),
+    ]
+    .into_iter()
+    .find(|(_, names)| names.iter().any(|other| name.contains(other)))
+    .map(|(architecture, _)| architecture.to_string())
+}
+
+/// The SHA-256 and the size of what is read.
+fn hash(content: impl Read) -> std::io::Result<(String, u64)> {
+    let mut hasher = Sha256::new();
+    let size = std::io::copy(&mut BufReader::with_capacity(1 << 16, content), &mut hasher)?;
+    Ok((format!("{:X}", hasher.finalize()), size))
 }
 
 fn extract_msix_signature_hash(file_path: &Path) -> Option<String> {
     let file = std::fs::File::open(file_path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut signature = archive.by_name("AppxSignature.p7x").ok()?;
-
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = signature.read(&mut buf).ok()?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    Some(format!("{:X}", hasher.finalize()))
+    let (hash, _) = hash(archive.by_name("AppxSignature.p7x").ok()?).ok()?;
+    Some(hash)
 }
 
 /// Max download size: 2 GB
 const MAX_DOWNLOAD_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 
 fn is_private_host(host: &str) -> bool {
-    // IPv4 private ranges
-    if host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0"
-        || host.ends_with(".local") || host.ends_with(".internal")
-        || host.starts_with("10.") || host.starts_with("192.168.")
-        || host.starts_with("169.254.")
-        || (host.starts_with("172.") && {
-            let second: u8 = host.split('.').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            (16..=31).contains(&second)
-        })
-    {
-        return true;
+    let is_private = |ip: Ipv4Addr| ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified();
+    match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(ip)) => is_private(ip),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.to_ipv4_mapped().is_some_and(is_private)
+        }
+        Err(_) => host == "localhost" || host.ends_with(".local") || host.ends_with(".internal"),
     }
-    // IPv6 private ranges
-    let lower = host.trim_matches(|c| c == '[' || c == ']').to_lowercase();
-    if lower == "::1" || lower == "::0" || lower.starts_with("fe80")
-        || lower.starts_with("fc") || lower.starts_with("fd")
-        || lower.starts_with("::ffff:127.") || lower.starts_with("::ffff:10.")
-        || lower.starts_with("::ffff:192.168.")
-        || lower.starts_with("::ffff:169.254.")
-    {
-        return true;
-    }
-    false
 }
 
 /// Reads the installer inside an archive. `relative_path` is its RelativeFilePath.
@@ -282,7 +262,7 @@ fn installer_name(url: &reqwest::Url) -> Option<String> {
 }
 
 /// Strips path components and the characters that file names cannot have.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     Path::new(name)
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
@@ -438,17 +418,8 @@ pub fn hash_local_file(path: &str) -> Result<HashResult, String> {
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
-    let mut file = std::fs::File::open(&file_path).map_err(|e| format!("Cannot open: {}", e))?;
-    let mut hasher = Sha256::new();
-    let mut file_size: u64 = 0;
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| format!("Read error: {}", e))?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-        file_size += n as u64;
-    }
-    let hash = format!("{:X}", hasher.finalize());
+    let file = std::fs::File::open(&file_path).map_err(|e| format!("Cannot open: {}", e))?;
+    let (hash, file_size) = hash(file).map_err(|e| format!("Read error: {}", e))?;
 
     let mut result = describe_file(&file_path, file_name, hash, file_size);
     result.file_path = Some(file_path.to_string_lossy().into_owned());
@@ -633,6 +604,12 @@ mod tests {
     async fn private_and_plain_http_addresses_are_refused() {
         for url in ["http://example.com/a.exe", "https://127.0.0.1/a.exe", "https://localhost/a.exe", "nonsense"] {
             assert!(open(url).await.is_err(), "{url}");
+        }
+        for host in ["192.168.1.2", "10.0.0.1", "172.31.0.1", "169.254.1.1", "[::1]", "[fe80::1]", "[fd00::1]", "[::ffff:7f00:1]", "nas.local"] {
+            assert!(is_private_host(host), "{host}");
+        }
+        for host in ["172.32.0.1", "8.8.8.8", "[2606:4700::1]", "fdroid.org", "10.example.com"] {
+            assert!(!is_private_host(host), "{host}");
         }
         // Also in the middle of the redirects, and without asking that address.
         let site = serve(vec![("/latest", Answer::Redirect("/private")), ("/private", Answer::File(b"x".to_vec()))]).await;

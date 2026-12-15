@@ -6,7 +6,6 @@ dist/
 
 # Tauri
 src-tauri/target/
-src-tauri/cef-locales/
 
 # IDE
 .vscode/

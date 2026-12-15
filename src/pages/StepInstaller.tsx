@@ -26,6 +26,33 @@ const installerTypes: InstallerType[] = [
   "exe", "msi", "msix", "inno", "nullsoft", "wix", "burn", "zip", "portable", "font",
 ];
 
+/** The files of some releases on GitHub, to pick one of them. */
+function Releases({ releases, selectedUrl, onSelect, disabled }: {
+  releases: RepoReleaseInfo[]; selectedUrl: string; onSelect: (asset: ReleaseAssetInfo) => void;
+  disabled: boolean;
+}) {
+  return releases.map((release) => (
+    <div key={release.tag} className="space-y-1">
+      <span className="text-[10px] font-semibold text-muted-foreground">{release.tag}</span>
+      <div className="flex flex-wrap gap-1">
+        {release.assets.map((asset) => (
+          <button
+            key={asset.downloadUrl}
+            onClick={() => onSelect(asset)}
+            disabled={disabled}
+            className={cn(
+              "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
+              selectedUrl === asset.downloadUrl ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-background/50 text-muted-foreground hover:border-primary/30 hover:text-foreground",
+              "disabled:opacity-40 disabled:cursor-not-allowed"
+            )}
+            title={asset.downloadUrl}
+          >{asset.name}</button>
+        ))}
+      </div>
+    </div>
+  ));
+}
+
 export function StepInstaller() {
   const {
     manifest, updateInstallerTemplates, addInstaller, removeInstaller,
@@ -141,7 +168,7 @@ export function StepInstaller() {
 
   const selectAsset = (asset: ReleaseAssetInfo) => {
     setUrl(asset.downloadUrl);
-    if (asset.detectedType) setInstallerType(asset.detectedType);
+    setInstallerType(asset.detectedType);
     if (asset.detectedArch) setArch(asset.detectedArch);
     forgetChoices();
   };
@@ -217,29 +244,7 @@ export function StepInstaller() {
             </div>
           ) : (
             <div className="space-y-1.5 rounded-lg border border-border/50 bg-card/30 p-2.5">
-              {updateReleases.map((release) => (
-                <div key={release.tag} className="space-y-1">
-                  <span className="text-[10px] font-semibold text-muted-foreground">{release.tag}</span>
-                  <div className="flex flex-wrap gap-1">
-                    {release.assets.length === 0 ? (
-                      <span className="text-[10px] text-muted-foreground/60">{t("installer.noAssets")}</span>
-                    ) : release.assets.map((asset) => (
-                      <button
-                        key={asset.downloadUrl}
-                        onClick={() => selectAsset(asset)}
-
-                        disabled={isAnalyzing}
-                        className={cn(
-                          "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
-                          url === asset.downloadUrl ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-background/50 text-muted-foreground hover:border-primary/30 hover:text-foreground",
-                          "disabled:opacity-40 disabled:cursor-not-allowed"
-                        )}
-                        title={asset.downloadUrl}
-                      >{asset.name}</button>
-                    ))}
-                  </div>
-                </div>
-              ))}
+              <Releases releases={updateReleases} selectedUrl={url} onSelect={selectAsset} disabled={isAnalyzing} />
             </div>
           )}
         </div>
@@ -275,27 +280,7 @@ export function StepInstaller() {
                         {userRepos.releases[key].length === 0 ? (
                           <p className="text-[11px] text-muted-foreground">{t("installer.noReleases")}</p>
                         ) : (
-                          userRepos.releases[key].map((release) => (
-                            <div key={release.tag} className="space-y-1">
-                              <span className="text-[10px] font-semibold text-muted-foreground">{release.tag}</span>
-                              <div className="flex flex-wrap gap-1">
-                                {release.assets.map((asset) => (
-                                  <button
-                                    key={asset.downloadUrl}
-                                    onClick={() => selectAsset(asset)}
-
-                                    disabled={isAnalyzing}
-                                    className={cn(
-                                      "rounded-md border px-2 py-0.5 text-[10px] font-medium transition-all",
-                                      url === asset.downloadUrl ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-background/50 text-muted-foreground hover:border-primary/30 hover:text-foreground",
-                                      "disabled:opacity-40 disabled:cursor-not-allowed"
-                                    )}
-                                    title={asset.downloadUrl}
-                                  >{asset.name}</button>
-                                ))}
-                              </div>
-                            </div>
-                          ))
+                          <Releases releases={userRepos.releases[key]} selectedUrl={url} onSelect={selectAsset} disabled={isAnalyzing} />
                         )}
                       </div>
                     )}
@@ -325,7 +310,8 @@ export function StepInstaller() {
                     setUrl(e.target.value);
                     // With a local file, the choices were made for that file.
                     if (!localHash) forgetChoices();
-                  }}                  onKeyDown={(e) => e.key === "Enter" && !localHash && handleAnalyze()}
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && !localHash && handleAnalyze()}
                   placeholder="https://github.com/user/repo/releases/download/v1.0/setup.exe"
                   className="h-10 w-full rounded-lg border border-border bg-background/50 pl-10 pr-4 text-[13px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all"
                 />

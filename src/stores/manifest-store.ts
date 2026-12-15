@@ -26,7 +26,6 @@ interface ManifestStore {
   setPackageIdentifier: (id: string) => void;
   setPackageVersion: (version: string) => void;
   setDefaultLocale: (locale: string) => void;
-  setMinimumOSVersion: (version: string) => void;
   addInstaller: (installer: InstallerEntry) => void;
   updateInstaller: (index: number, installer: InstallerEntry) => void;
   removeInstaller: (index: number) => void;
@@ -79,11 +78,6 @@ export const useManifestStore = create<ManifestStore>()(persist((set, get) => ({
 
   setDefaultLocale: (locale) =>
     set((s) => ({ manifest: { ...s.manifest, defaultLocale: locale } })),
-
-  setMinimumOSVersion: (version) =>
-    set((s) => ({
-      manifest: { ...s.manifest, minimumOSVersion: version },
-    })),
 
   addInstaller: (installer) =>
     set((s) => ({

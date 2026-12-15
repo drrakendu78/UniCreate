@@ -28,63 +28,38 @@ export function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ExistingManifest | null>(null);
+  /** The packages of a URL that leads to several. */
+  const [choices, setChoices] = useState<string[]>([]);
   const [prStatuses, setPrStatuses] = useState<Record<string, PrLiveStatus>>({});
   const [isStatusRefreshing, setIsStatusRefreshing] = useState(false);
-  const statusRefreshRef = useRef(false);
   const typedRef = useRef("");
   const [mergedPackageIds, setMergedPackageIds] = useState<string[]>([]);
   const [loadingMerged, setLoadingMerged] = useState(false);
 
-  const refreshPrStatuses = async () => {
-    if (!activeSessionToken) {
-      setPrStatuses({});
-      return;
-    }
-
-    const visible = submissions.slice(0, maxRecent);
-    if (!visible.length) {
-      setPrStatuses({});
-      return;
-    }
-    if (statusRefreshRef.current) return;
-
-    statusRefreshRef.current = true;
-    setIsStatusRefreshing(true);
-    try {
-      const statuses = await invoke<PrLiveStatus[]>("fetch_pr_statuses", {
-        prUrls: visible.map((entry) => entry.prUrl),
-        token: activeSessionToken,
-      });
-      const next: Record<string, PrLiveStatus> = {};
-      for (const status of statuses) {
-        next[status.prUrl] = status;
-      }
-      setPrStatuses(next);
-    } catch {
-      // keep the list usable even if live status refresh fails
-    } finally {
-      statusRefreshRef.current = false;
-      setIsStatusRefreshing(false);
-    }
-  };
-
   useEffect(() => {
-    if (!activeSessionToken) {
+    const prUrls = submissions.slice(0, maxRecent).map((entry) => entry.prUrl);
+    if (!activeSessionToken || !prUrls.length) {
       setPrStatuses({});
+      setIsStatusRefreshing(false);
       return;
     }
-    if (!submissions.length) {
-      setPrStatuses({});
-      return;
-    }
-
-    void refreshPrStatuses();
-    const timer = setInterval(() => {
-      void refreshPrStatuses();
-    }, 30000);
-
-    return () => clearInterval(timer);
-  }, [activeSessionToken, submissions]);
+    let cancelled = false;
+    let running = false;
+    const refresh = async () => {
+      if (running) return;
+      running = true;
+      setIsStatusRefreshing(true);
+      const statuses = await invoke<PrLiveStatus[]>("fetch_pr_statuses", { prUrls, token: activeSessionToken }).catch(() => null);
+      running = false;
+      if (cancelled) return;
+      setIsStatusRefreshing(false);
+      // The list stays usable when the refresh fails.
+      if (statuses) setPrStatuses(Object.fromEntries(statuses.map((status) => [status.prUrl, status])));
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [activeSessionToken, submissions, maxRecent]);
 
   const bb = "rounded-full border px-1.5 py-0.5 text-[9px] font-semibold";
   const bn = `${bb} border-border bg-muted/40 text-muted-foreground`;
@@ -146,30 +121,38 @@ export function Home() {
     setStep("installer");
   };
 
-  const handleInputChange = async (value: string) => {
+  const handleInputChange = (value: string) => {
     typedRef.current = value;
     setPackageId(value);
     setFound(null);
+    setChoices([]);
     setError(null);
-    if (value.includes("winget-pkgs")) {
-      const parsed = await invoke<string | null>("parse_winget_pkgs_url", { url: value }).catch(() => null);
-      if (parsed && typedRef.current === value) {
-        setPackageId(parsed);
-        addToast(t("home.detected", { id: parsed }), "info");
-      }
-    }
   };
 
-  const searchPackage = async (id: string) => {
-    if (!id.trim()) return;
+  /** `query` is an identifier, or a URL that leads to one or several packages. */
+  const searchPackage = async (query: string) => {
+    if (!query.trim()) return;
+    typedRef.current = query;
     setLoading(true);
     setError(null);
     setFound(null);
+    setChoices([]);
+    const token = activeSessionToken ?? null;
+    // The text may have been changed while the search was running.
+    const outdated = () => typedRef.current !== query;
     try {
-      const existing = await invoke<ExistingManifest>("fetch_existing_manifest", { packageId: id.trim(), token: activeSessionToken ?? null });
+      const ids = await invoke<string[]>("find_packages", { query, token });
+      if (outdated()) return;
+      if (ids.length > 1) { setChoices(ids); return; }
+      const [id] = ids;
+      if (id !== query.trim()) addToast(t("home.detected", { id }), "info");
+      const existing = await invoke<ExistingManifest>("fetch_existing_manifest", { packageId: id, token });
+      if (outdated()) return;
+      typedRef.current = id;
+      setPackageId(id);
       setFound(existing);
     } catch (e) {
-      setError(errorText(e));
+      if (!outdated()) setError(errorText(e));
     } finally {
       setLoading(false);
     }
@@ -211,7 +194,7 @@ export function Home() {
             <div className="relative group">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary/60 transition-colors" />
               <input type="text" value={packageId}
-                onChange={(e) => void handleInputChange(e.target.value)}
+                onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                 placeholder={t("home.searchPlaceholder")}
                 className="h-10 w-full rounded-lg border border-border bg-background/50 pl-10 pr-4 text-[13px] placeholder:text-muted-foreground/40 focus:border-primary/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-primary/20 transition-all" />
@@ -254,6 +237,20 @@ export function Home() {
             {loading ? (<><Loader2 className="h-3.5 w-3.5 animate-spin" />{t("home.searching")}</>) : (<><Search className="h-3.5 w-3.5" />{t("home.search")}</>)}
           </button>
 
+          {choices.length > 0 && (
+            <div className="space-y-1.5 animate-fade-in">
+              <span className="text-[11px] font-medium text-muted-foreground">{t("home.choosePackage")}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {choices.map((id) => (
+                  <button key={id} onClick={() => handleQuickSelect(id)}
+                    className="rounded-md border border-border bg-background/50 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-all hover:border-primary/30 hover:text-foreground">
+                    {id}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="flex items-start gap-2.5 rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 animate-fade-in">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 text-destructive shrink-0" />
@@ -271,10 +268,10 @@ export function Home() {
                 {[
                   { label: t("home.package"), value: found.packageIdentifier },
                   { label: t("home.latestVersion"), value: found.latestVersion },
-                  { label: t("home.publisher"), value: found.publisher },
-                  { label: t("home.name"), value: found.packageName },
-                  { label: t("home.license"), value: found.license },
-                  { label: t("home.locale"), value: found.packageLocale },
+                  { label: t("home.publisher"), value: found.locale.publisher },
+                  { label: t("home.name"), value: found.locale.packageName },
+                  { label: t("home.license"), value: found.locale.license },
+                  { label: t("home.locale"), value: found.locale.packageLocale },
                 ].map((item) => (
                   <div key={item.label} className="flex items-center gap-2 rounded-md bg-background/30 px-3 py-1.5">
                     <span className="text-[11px] text-muted-foreground">{item.label}</span>

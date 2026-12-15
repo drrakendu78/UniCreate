@@ -8,25 +8,6 @@ pub fn system_language() -> &'static str {
     first_supported(sys_locale::get_locales())
 }
 
-/// Chromium's name for the language, for its own interface such as the context menu. None when its
-/// file is not next to the app: Chromium then keeps its English texts.
-pub fn chromium_locale() -> Option<&'static str> {
-    let locale = chromium_name(system_language());
-    let file = std::env::current_exe().ok()?.parent()?.join("locales").join(format!("{locale}.pak"));
-    file.is_file().then_some(locale)
-}
-
-/// The files are chosen in `build.rs`.
-fn chromium_name(language: &str) -> &'static str {
-    match language {
-        "fr" => "fr",
-        "ja" => "ja",
-        "zh-Hans" => "zh-CN",
-        "zh-Hant" => "zh-TW",
-        _ => "en-US",
-    }
-}
-
 fn first_supported(preferred: impl Iterator<Item = String>) -> &'static str {
     preferred.into_iter().find_map(|tag| supported(&tag)).unwrap_or("en")
 }
@@ -68,16 +49,6 @@ mod tests {
         }
         for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-HK"] {
             assert_eq!(language(&[tag]), "zh-Hans", "{tag}");
-        }
-    }
-
-    #[test]
-    fn chromium_has_a_file_for_every_language() {
-        for language in LANGUAGES {
-            let name = chromium_name(language);
-            assert_eq!(supported(name), Some(language), "{name}");
-            let file = format!("cef-locales/{name}.pak");
-            assert!(language == "en" || std::path::Path::new(&file).is_file(), "{file}");
         }
     }
 

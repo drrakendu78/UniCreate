@@ -3,7 +3,7 @@ import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useToastStore } from "@/stores/toast-store";
 import { useDeviceFlow } from "@/hooks/use-device-flow";
-import type { SubmissionEntry } from "@/lib/types";
+import type { GitHubUser, SubmissionEntry } from "@/lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import {
@@ -11,8 +11,18 @@ import {
   ExternalLink, X, Lock, Unlock,
 } from "lucide-react";
 import { translate, useT } from "@/lib/i18n";
-import { errorText } from "@/lib/backend-errors";
+import { errorText, isSignedOut } from "@/lib/backend-errors";
 import { useSettingsStore } from "@/stores/settings-store";
+
+function Avatar({ url, user, className }: { url: string | null; user: string; className: string }) {
+  return url ? (
+    <img src={url} alt="" className={cn("rounded-full object-cover", className)} />
+  ) : (
+    <div className={cn("flex items-center justify-center rounded-full bg-primary/15 font-bold text-primary", className)}>
+      {user.charAt(0).toUpperCase()}
+    </div>
+  );
+}
 
 export function ProfileButton() {
   const {
@@ -21,9 +31,10 @@ export function ProfileButton() {
     savedSessionAvatar,
     hasSavedSession,
     setSession,
-    clearSession,
+    signOut,
     touchEphemeralSession,
-    isEphemeralSessionExpired,
+    signInOpen: showAuthModal,
+    setSignInOpen: setShowAuthModal,
   } = useAuthSessionStore();
   const { mergeRecoveredSubmissions } = useHistoryStore();
   const addToast = useToastStore((s) => s.addToast);
@@ -31,56 +42,41 @@ export function ProfileButton() {
   const t = useT();
   const neverSaveSession = useSettingsStore((s) => s.neverSaveSession);
   const [showDropdown, setShowDropdown] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
   const [rememberSession, setRememberSession] = useState(!neverSaveSession);
   const [isRecovering, setIsRecovering] = useState(false);
-  const [flowStarted, setFlowStarted] = useState(false);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const df = useDeviceFlow(neverSaveSession ? false : rememberSession);
+  const df = useDeviceFlow(!neverSaveSession && rememberSession);
 
   // Load saved session on mount
   useEffect(() => {
     let mounted = true;
     const loadSavedSession = async () => {
-      try {
-        const token = await invoke<string | null>("get_github_token");
-        if (!mounted) return;
-        if (!token) {
-          const current = useAuthSessionStore.getState();
-          if (current.activeSessionToken) {
-            setSession(current.activeSessionToken, current.savedSessionUser, current.savedSessionAvatar, false);
-            return;
-          }
-          clearSession();
-          return;
-        }
-        setSession(token, null, null, true);
-        const user = await invoke<{ login: string; avatarUrl: string }>("authenticate_github", { token }).catch(() => null);
-        if (!mounted) return;
-        if (user) setSession(token, user.login, user.avatarUrl, true);
-      } catch {
-        if (!mounted) return;
-        const current = useAuthSessionStore.getState();
-        if (!current.activeSessionToken) clearSession();
-      }
+      const token = await invoke<string | null>("get_github_token").catch(() => null);
+      if (!mounted || !token) return;
+      setSession(token, null, null, true);
+      const user = await invoke<GitHubUser>("authenticate_github", { token }).catch(() => null);
+      if (mounted && user) setSession(token, user.login, user.avatarUrl, true);
     };
     void loadSavedSession();
     return () => { mounted = false; };
-  }, [setSession, clearSession]);
+  }, [setSession]);
 
-  // Ephemeral session auto-lock
+  // Ends a session that is not saved after some time, and at once when the window is shown again
+  // (after Win+L, sleep, etc.).
   useEffect(() => {
-    let handled = false;
-    const timer = setInterval(() => {
-      const state = useAuthSessionStore.getState();
-      if (!state.activeSessionToken || state.hasSavedSession) return;
-      if (!state.isEphemeralSessionExpired() || handled) return;
-      handled = true;
-      state.clearSession();
+    const lock = () => {
+      const session = useAuthSessionStore.getState();
+      if (!session.isEphemeralSessionExpired()) return;
+      session.clearSession();
       addToast(translate("session.locked"), "info");
-    }, 5000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(lock, 5000);
+    document.addEventListener("visibilitychange", lock);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", lock);
+    };
   }, [addToast]);
 
   // Close dropdown on outside click
@@ -93,43 +89,31 @@ export function ProfileButton() {
     return () => document.removeEventListener("mousedown", handler);
   }, [showDropdown]);
 
-  // Close modal when device flow succeeds (only after flow was actually started)
-  useEffect(() => {
-    if (df.polling || df.flow) setFlowStarted(true);
-    if (flowStarted && !df.polling && !df.flow && showAuthModal && !df.error) {
-      setShowAuthModal(false);
-      setFlowStarted(false);
-    }
-  }, [df.polling, df.flow, df.error, showAuthModal, flowStarted]);
+  const closeAuthModal = () => {
+    df.cancel();
+    setShowAuthModal(false);
+  };
 
   const handleDisconnect = async () => {
     setShowDropdown(false);
-    await invoke("clear_github_token").catch(() => {});
-    clearSession();
+    await signOut();
     addToast(t("session.disconnected"), "info");
   };
 
   const handleRecoverPrs = async () => {
     if (!activeSessionToken) return;
-    if (!hasSavedSession && isEphemeralSessionExpired()) {
-      clearSession();
-      addToast(t("session.expired"), "info");
-      return;
-    }
     setIsRecovering(true);
     try {
       const recovered = await invoke<SubmissionEntry[]>("fetch_unicreate_recent_prs", { token: activeSessionToken, limit: 10 });
       await mergeRecoveredSubmissions(recovered, 10);
-      if (!hasSavedSession) touchEphemeralSession();
+      touchEphemeralSession();
       addToast(recovered.length ? t("profile.prsRecovered", { n: recovered.length }) : t("profile.noPrs"), recovered.length ? "success" : "info");
     } catch (e) {
-      const message = String(e);
-      if (/(invalid token|http 401|401)/i.test(message)) {
-        await invoke("clear_github_token").catch(() => {});
-        clearSession();
+      if (isSignedOut(e)) {
+        await signOut();
         addToast(t("session.expired"), "info");
       } else {
-        addToast(t("profile.recoverFailed", { error: errorText(message) }), "error");
+        addToast(t("profile.recoverFailed", { error: errorText(e) }), "error");
       }
     } finally {
       setIsRecovering(false);
@@ -140,25 +124,19 @@ export function ProfileButton() {
 
   return (
     <>
-      <div className="relative flex items-center mr-1" data-no-drag ref={dropdownRef}>
+      <div className="relative flex shrink-0 items-center mr-1" data-no-drag ref={dropdownRef}>
         {isConnected ? (
           <button
             onClick={() => setShowDropdown(!showDropdown)}
             className="flex h-7 w-7 items-center justify-center rounded-full ring-1 ring-border/60 hover:ring-primary/40 transition-all overflow-hidden"
             title={`@${savedSessionUser}`}
           >
-            {savedSessionAvatar ? (
-              <img src={savedSessionAvatar} alt={savedSessionUser ?? ""} className="h-7 w-7 rounded-full object-cover" />
-            ) : (
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-[11px] font-bold text-primary">
-                {savedSessionUser?.charAt(0).toUpperCase()}
-              </div>
-            )}
+            <Avatar url={savedSessionAvatar} user={savedSessionUser} className="h-7 w-7 text-[11px]" />
           </button>
         ) : (
           <button
             onClick={() => setShowAuthModal(true)}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-border px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <Github className="h-3 w-3" />
             {t("profile.connect")}
@@ -168,13 +146,7 @@ export function ProfileButton() {
         {showDropdown && isConnected && (
           <div className="absolute right-0 top-9 z-50 w-52 rounded-lg border border-border bg-card shadow-xl animate-fade-in">
             <div className="flex items-center gap-2.5 border-b border-border/60 px-3 py-2.5">
-              {savedSessionAvatar ? (
-                <img src={savedSessionAvatar} alt="" className="h-8 w-8 rounded-full object-cover" />
-              ) : (
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 text-[12px] font-bold text-primary">
-                  {savedSessionUser?.charAt(0).toUpperCase()}
-                </div>
-              )}
+              <Avatar url={savedSessionAvatar} user={savedSessionUser} className="h-8 w-8 text-[12px]" />
               <div className="min-w-0">
                 <p className="truncate text-[12px] font-semibold text-foreground">@{savedSessionUser}</p>
                 <p className="text-[10px] text-muted-foreground">{hasSavedSession ? t("profile.savedSession") : t("profile.ephemeralSession", { n: useSettingsStore.getState().ephemeralTimeoutMinutes })}</p>
@@ -215,7 +187,7 @@ export function ProfileButton() {
                   <p className="text-[11px] text-muted-foreground">{t("profile.deviceFlow")}</p>
                 </div>
               </div>
-              <button onClick={() => { df.cancel(); setShowAuthModal(false); setFlowStarted(false); }} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+              <button onClick={closeAuthModal} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -239,7 +211,7 @@ export function ProfileButton() {
                   <ExternalLink className="h-3.5 w-3.5" />
                   {t("profile.openGithub")}
                 </button>
-                <button onClick={() => { df.cancel(); setShowAuthModal(false); setFlowStarted(false); }} className="flex h-8 w-full items-center justify-center text-[12px] text-muted-foreground transition-colors hover:text-foreground">
+                <button onClick={closeAuthModal} className="flex h-8 w-full items-center justify-center text-[12px] text-muted-foreground transition-colors hover:text-foreground">
                   {t("profile.cancel")}
                 </button>
               </div>

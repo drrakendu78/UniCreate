@@ -1,4 +1,5 @@
 mod carried_fields;
+mod edit_menu;
 mod github;
 mod hash;
 mod history;
@@ -7,10 +8,16 @@ mod installer_entry;
 mod language;
 mod latest_url;
 mod manifest_edit;
+mod package_search;
 mod submission;
 mod winget_version;
 mod yaml_diff;
 mod yaml_generator;
+
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use installer_entry::EntryOptions;
 use serde::Serialize;
@@ -138,14 +145,15 @@ fn find_github_repo(locale: LocaleData) -> Option<manifest_edit::GitHubRepoName>
     manifest_edit::find_github_repo(&locale)
 }
 
+/// The packages for an identifier or a URL that the user typed.
 #[tauri::command]
-fn parse_winget_pkgs_url(url: String) -> Option<String> {
-    manifest_edit::parse_winget_pkgs_url(&url)
+async fn find_packages(query: String, token: Option<String>) -> Result<Vec<String>, String> {
+    package_search::find_packages(&query, token.as_deref()).await
 }
 
 #[tauri::command]
-fn generate_yaml(manifest: ManifestData) -> Result<Vec<YamlFile>, String> {
-    Ok(yaml_generator::generate_yaml(&manifest))
+fn generate_yaml(manifest: ManifestData) -> Vec<YamlFile> {
+    yaml_generator::generate_yaml(&manifest)
 }
 
 #[tauri::command(async)]
@@ -162,86 +170,25 @@ fn merge_history(
     history::merge(history, recovered, max_items)
 }
 
-#[tauri::command]
-async fn save_yaml_files(
-    files: Vec<YamlFile>,
-    package_id: String,
-    version: String,
-) -> Result<(), String> {
-    // Limit number of files and content size
-    if files.len() > 10 {
-        return Err("Too many YAML files (max 10)".to_string());
-    }
-    for file in &files {
-        if file.content.len() > 512 * 1024 {
-            return Err("YAML file content too large (max 512 KB)".to_string());
-        }
-    }
+/// Writes the manifest below a folder, where winget-pkgs has it, and returns that place.
+fn write_manifest(base: PathBuf, files: &[YamlFile], package_id: &str, version: &str) -> Result<PathBuf, String> {
+    github::validate_package_id(package_id)?;
+    github::validate_version(version)?;
+    let mut folder = base;
+    folder.extend(github::package_path(package_id).split('/').chain([version]));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create directory: {}", e))?;
+    submission::write_files(&folder, files)?;
+    Ok(folder)
+}
 
-    // Validate package_id format
-    if package_id.is_empty() || package_id.len() > 128 {
-        return Err("Package identifier must be between 1 and 128 characters".to_string());
-    }
-    if !package_id.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_') {
-        return Err("Invalid package identifier: contains forbidden characters".to_string());
-    }
-    if package_id.contains("..") || package_id.starts_with('.') || package_id.ends_with('.') {
-        return Err("Invalid package identifier format".to_string());
-    }
-    // Validate version
-    if version.is_empty() || version.len() > 64 {
-        return Err("Version must be between 1 and 64 characters".to_string());
-    }
-    if version.contains('/') || version.contains('\\') || version.contains("..") {
-        return Err("Invalid version format".to_string());
-    }
+fn show_folder(folder: &Path) -> Result<(), String> {
+    Command::new("explorer").arg(folder).spawn().map(drop).map_err(|e| format!("Cannot open folder: {}", e))
+}
 
-    let first_letter = package_id.chars().next().unwrap_or('_').to_lowercase().to_string();
-    let parts: Vec<&str> = package_id.splitn(2, '.').collect();
-    let (publisher, package) = if parts.len() == 2 {
-        (parts[0], parts[1])
-    } else {
-        (&*package_id, &*package_id)
-    };
-
+#[tauri::command(async)]
+fn save_yaml_files(files: Vec<YamlFile>, package_id: String, version: String) -> Result<(), String> {
     let desktop = dirs::desktop_dir().ok_or("Cannot find desktop directory")?;
-    let output_dir = desktop
-        .join("winget-manifests")
-        .join(&first_letter)
-        .join(publisher)
-        .join(package)
-        .join(&version);
-
-    std::fs::create_dir_all(&output_dir)
-        .map_err(|e| format!("Cannot create directory: {}", e))?;
-
-    for file in &files {
-        // Validate file_name: must end with .yaml, no path separators
-        if file.file_name.contains('/') || file.file_name.contains('\\') || file.file_name.contains("..") {
-            return Err(format!("Invalid file name: {}", file.file_name));
-        }
-        if !file.file_name.ends_with(".yaml") {
-            return Err(format!("Only .yaml files are allowed: {}", file.file_name));
-        }
-        let path = output_dir.join(&file.file_name);
-        // Verify path stays within output_dir
-        let canonical_dir = output_dir.canonicalize().map_err(|e| format!("Path error: {}", e))?;
-        let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !canonical_file.starts_with(&canonical_dir) {
-            return Err("Path traversal detected".to_string());
-        }
-        std::fs::write(&path, &file.content)
-            .map_err(|e| format!("Cannot write file: {}", e))?;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg(output_dir.as_os_str())
-            .spawn();
-    }
-
-    Ok(())
+    show_folder(&write_manifest(desktop.join("winget-manifests"), &files, &package_id, &version)?)
 }
 
 #[tauri::command]
@@ -270,8 +217,8 @@ async fn check_app_update() -> Result<github::AppUpdateInfo, String> {
 }
 
 #[tauri::command]
-fn start_silent_update(download_url: String, file_name: Option<String>) -> Result<(), String> {
-    github::start_silent_update(&download_url, file_name.as_deref())
+fn start_silent_update(download_url: String, file_name: String) -> Result<(), String> {
+    github::start_silent_update(&download_url, &file_name)
 }
 
 /// Why the last update failed, when the updater started the app again after a failure
@@ -291,60 +238,25 @@ fn take_update_error() -> Option<String> {
 
 #[tauri::command]
 fn is_running_as_admin() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        is_elevated::is_elevated()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    is_elevated::is_elevated()
 }
 
 #[tauri::command]
 async fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe_str = exe
-            .to_str()
-            .ok_or_else(|| "Invalid executable path".to_string())?;
-
-        if exe_str.contains("WindowsApps") {
-            return Err("Microsoft Store apps cannot be elevated to administrator.".to_string());
-        }
-
-        let escaped = exe_str.replace("'", "''");
-        let ps_command = format!("Start-Process -FilePath '{}' -Verb RunAs", escaped);
-        let powershell_path = std::path::Path::new("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-        let ps = if powershell_path.exists() {
-            powershell_path.to_str().unwrap()
-        } else {
-            "powershell.exe"
-        };
-
-        match Command::new(ps)
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_command])
-            .spawn()
-        {
-            Ok(_) => {
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-                app_handle.exit(0);
-                Ok(())
-            }
-            Err(e) => Err(format!("Failed to restart as administrator: {}. Try running the app as admin manually.", e)),
-        }
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app = app.to_string_lossy();
+    if app.contains("WindowsApps") {
+        return Err("Microsoft Store apps cannot be elevated to administrator.".to_string());
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app_handle;
-        Err("Elevation not supported on this platform.".to_string())
-    }
+    let script = format!("Start-Process -FilePath '{}' -Verb RunAs", app.replace('\'', "''"));
+    Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        .creation_flags(submission::CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .spawn()
+        .map_err(|e| format!("Failed to restart as administrator: {}. Try running the app as admin manually.", e))?;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    app_handle.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -363,33 +275,23 @@ async fn authenticate_github(token: String) -> Result<github::GitHubUser, String
 }
 
 #[tauri::command]
-async fn fetch_user_repos(
-    token: String,
-    limit: Option<u32>,
-) -> Result<Vec<github::UserRepoInfo>, String> {
-    github::fetch_user_repos(&token, limit.unwrap_or(15)).await
+async fn fetch_user_repos(token: String, limit: u32) -> Result<Vec<github::UserRepoInfo>, String> {
+    github::fetch_user_repos(&token, limit).await
 }
 
 #[tauri::command]
-async fn fetch_repo_releases(
-    owner: String,
-    repo: String,
-    count: Option<u32>,
-) -> Result<Vec<github::RepoReleaseInfo>, String> {
-    github::fetch_repo_releases(&owner, &repo, count.unwrap_or(2)).await
+async fn fetch_repo_releases(owner: String, repo: String, count: u32) -> Result<Vec<github::RepoReleaseInfo>, String> {
+    github::fetch_repo_releases(&owner, &repo, count).await
 }
 
 #[tauri::command]
-async fn fetch_unicreate_recent_prs(
-    token: String,
-    limit: Option<u32>,
-) -> Result<Vec<history::SubmissionEntry>, String> {
+async fn fetch_unicreate_recent_prs(token: String, limit: u32) -> Result<Vec<history::SubmissionEntry>, String> {
     let prs = github::fetch_unicreate_recent_prs(&token, limit).await?;
     Ok(prs.into_iter().map(Into::into).collect())
 }
 
 #[tauri::command]
-async fn fetch_recent_package_ids(token: String, limit: Option<u32>) -> Result<Vec<String>, String> {
+async fn fetch_recent_package_ids(token: String, limit: u32) -> Result<Vec<String>, String> {
     let prs = github::fetch_unicreate_recent_prs(&token, limit).await?;
     Ok(history::package_ids(&prs))
 }
@@ -399,7 +301,7 @@ async fn fetch_pr_statuses(
     pr_urls: Vec<String>,
     token: Option<String>,
 ) -> Result<Vec<github::PrLiveStatus>, String> {
-    github::fetch_pr_statuses(&pr_urls, token.as_deref()).await
+    Ok(github::fetch_pr_statuses(&pr_urls, token.as_deref()).await)
 }
 
 #[tauri::command]
@@ -430,26 +332,34 @@ async fn find_open_pull_requests(
     package_id: String,
     version: String,
     token: Option<String>,
-) -> Result<Vec<github::OpenPullRequest>, String> {
+) -> Result<Vec<github::PullRequest>, String> {
     github::find_open_pull_requests(&package_id, &version, token.as_deref()).await
+}
+
+/// Where the operating system keeps the session.
+fn saved_token() -> Result<keyring::Entry, String> {
+    keyring::Entry::new("unicreate", "github-token").map_err(|e| format!("Keyring error: {}", e))
 }
 
 #[tauri::command]
 fn store_github_token(token: String) -> Result<(), String> {
-    let entry = keyring::Entry::new("unicreate", "github-token")
-        .map_err(|e| format!("Keyring error: {}", e))?;
-    entry.set_password(&token)
-        .map_err(|e| format!("Cannot store token: {}", e))
+    saved_token()?.set_password(&token).map_err(|e| format!("Cannot store token: {}", e))
 }
 
 #[tauri::command]
 fn get_github_token() -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new("unicreate", "github-token")
-        .map_err(|e| format!("Keyring error: {}", e))?;
-    match entry.get_password() {
+    match saved_token()?.get_password() {
         Ok(token) => Ok(Some(token)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("Cannot get token: {}", e)),
+    }
+}
+
+#[tauri::command]
+fn clear_github_token() -> Result<(), String> {
+    match saved_token()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("Cannot clear token: {}", e)),
     }
 }
 
@@ -458,49 +368,27 @@ fn set_proxy(url: String) {
     github::set_proxy_url(&url);
 }
 
+fn log_folder() -> Result<PathBuf, String> {
+    let folder = dirs::data_local_dir().ok_or("Cannot find local data directory")?.join("UniCreate");
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot create log directory: {}", e))?;
+    Ok(folder)
+}
+
 #[tauri::command]
 fn write_audit_log(entry: String) -> Result<(), String> {
-    let log_dir = dirs::data_local_dir()
-        .ok_or("Cannot find local data directory")?
-        .join("UniCreate");
-    std::fs::create_dir_all(&log_dir)
-        .map_err(|e| format!("Cannot create log directory: {}", e))?;
-    let log_file = log_dir.join("audit.log");
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
+    // One line each: an entry must not look like several.
+    let entry = entry.replace('\n', " ").replace('\r', "");
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&log_file)
-        .map_err(|e| format!("Cannot open audit log: {}", e))?;
-    // Sanitize: strip newlines and carriage returns to prevent log injection
-    let sanitized = entry.replace('\n', " ").replace('\r', "");
-    writeln!(file, "{}", sanitized)
+        .open(log_folder()?.join("audit.log"))
+        .and_then(|mut file| writeln!(file, "{entry}"))
         .map_err(|e| format!("Cannot write audit log: {}", e))
 }
 
 #[tauri::command]
-fn get_audit_log_path() -> Result<String, String> {
-    let log_dir = dirs::data_local_dir()
-        .ok_or("Cannot find local data directory")?
-        .join("UniCreate");
-    Ok(log_dir.join("audit.log").to_string_lossy().to_string())
-}
-
-#[tauri::command]
 fn open_audit_log_folder() -> Result<(), String> {
-    let log_dir = dirs::data_local_dir()
-        .ok_or("Cannot find local data directory")?
-        .join("UniCreate");
-    std::fs::create_dir_all(&log_dir)
-        .map_err(|e| format!("Cannot create log directory: {}", e))?;
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(log_dir.as_os_str())
-            .spawn()
-            .map_err(|e| format!("Cannot open folder: {}", e))?;
-    }
-    Ok(())
+    show_folder(&log_folder()?)
 }
 
 /// Settings an administrator can impose with `unicreate.policy.json` next to the program.
@@ -531,29 +419,9 @@ fn parse_policy(json: &str) -> Option<PolicyConfig> {
 }
 
 #[tauri::command]
-fn read_policy_config() -> Result<Option<PolicyConfig>, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Cannot locate exe: {}", e))?;
-    let policy_file = exe.parent()
-        .ok_or("Cannot determine app directory")?
-        .join("unicreate.policy.json");
-    if !policy_file.exists() {
-        return Ok(None);
-    }
-    let content = std::fs::read_to_string(&policy_file)
-        .map_err(|e| format!("Cannot read policy file: {}", e))?;
-    Ok(parse_policy(&content))
-}
-
-#[tauri::command]
-fn clear_github_token() -> Result<(), String> {
-    let entry = keyring::Entry::new("unicreate", "github-token")
-        .map_err(|e| format!("Keyring error: {}", e))?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("Cannot clear token: {}", e)),
-    }
+fn read_policy_config() -> Option<PolicyConfig> {
+    let file = std::env::current_exe().ok()?.with_file_name("unicreate.policy.json");
+    parse_policy(&std::fs::read_to_string(file).ok()?)
 }
 
 /// The embedded Chromium (CEF) runtime the app's window renders with, in place of
@@ -562,21 +430,20 @@ fn cef_runtime() -> tauri_runtime_cef::Cef {
     // Chromium relaunches itself without admin rights when started elevated. The update
     // flow restarts the app as admin on purpose (see `restart_as_admin`) so it can run
     // the installer, so keep the elevation the app was started with, as WebView2 did.
-    let mut cef = tauri_runtime_cef::Cef::default().command_line_arg("--do-not-de-elevate", None::<String>);
-
-    if let Some(locale) = language::chromium_locale() {
-        cef = cef.locale(locale);
-    }
+    let cef = tauri_runtime_cef::Cef::default()
+        .command_line_arg("--do-not-de-elevate", None::<String>)
+        // The fields hold identifiers, URLs and arguments. It would also download a dictionary.
+        .spell_checking(false);
 
     // Chromium's profile lives in `{user cache}/{identifier}/cef` by default. Keep its
     // log there as well: CEF otherwise writes `debug.log` next to the executable,
     // inside the install directory.
-    #[allow(unused_mut)]
-    let mut log_dir = dirs::cache_dir().map(|cache| cache.join("com.drrakendu78.unicreate").join("cef"));
+    let log_dir = dirs::cache_dir().map(|cache| cache.join("com.drrakendu78.unicreate").join("cef"));
 
     // Development builds only, for automated UI testing. Release builds never read these.
     #[cfg(debug_assertions)]
-    {
+    let (cef, log_dir) = {
+        let (mut cef, mut log_dir) = (cef, log_dir);
         // A separate Chromium profile, so test runs leave the real one untouched.
         if let Some(dir) = std::env::var_os("UNICREATE_CEF_CACHE_DIR").filter(|d| !d.is_empty()) {
             let dir = std::path::PathBuf::from(dir);
@@ -594,7 +461,8 @@ fn cef_runtime() -> tauri_runtime_cef::Cef {
                 allowed_origins: Vec::new(),
             });
         }
-    }
+        (cef, log_dir)
+    };
 
     match log_dir {
         Some(dir) => cef.log_file(dir.join("cef.log")),
@@ -602,12 +470,10 @@ fn cef_runtime() -> tauri_runtime_cef::Cef {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .runtime(cef_runtime())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             analyze_installer,
             refresh_installer,
@@ -619,7 +485,8 @@ pub fn run() {
             apply_repo_metadata,
             manifest_for_update,
             find_github_repo,
-            parse_winget_pkgs_url,
+            find_packages,
+            edit_menu::edit,
             generate_yaml,
             diff_yaml,
             merge_history,
@@ -650,7 +517,6 @@ pub fn run() {
             clear_github_token,
             set_proxy,
             write_audit_log,
-            get_audit_log_path,
             open_audit_log_folder,
             read_policy_config,
             language::system_language,
@@ -662,6 +528,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_is_saved_where_winget_pkgs_has_it() {
+        let base = hash::temp_path();
+        let file = |name: &str| YamlFile { file_name: name.into(), content: "A: 1\n".into() };
+        let save = |name: &str, id: &str, version: &str| write_manifest(base.clone(), &[file(name)], id, version);
+
+        let folder = save("A.B.C.yaml", "A.B.C", "1.0").unwrap();
+        assert_eq!(folder, base.join(r"a\A\B\C\1.0"));
+        assert!(!folder.to_string_lossy().contains('/'), "Explorer does not open such a path");
+        assert_eq!(std::fs::read_to_string(folder.join("A.B.C.yaml")).unwrap(), "A: 1\n");
+        // Again, over the existing files.
+        assert!(save("A.B.C.yaml", "A.B.C", "1.0").is_ok());
+        for (name, id, version) in
+            [(r"..\a.yaml", "A.B", "1"), ("a.exe", "A.B", "1"), ("a.yaml", "A..B", "1"), ("a.yaml", "A.B", r"..\1")]
+        {
+            assert!(save(name, id, version).is_err(), "{name} {id} {version}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn policy_values_are_checked() {

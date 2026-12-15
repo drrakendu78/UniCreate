@@ -27,7 +27,7 @@
 
 - **Smart Installer Analysis** - Paste a download URL or drag and drop a local file. UniCreate computes the SHA256 hash, detects installer type (EXE, MSI, MSIX, Inno, NSIS, WiX...) and architecture automatically. A URL that always leads to the latest version is replaced by the one of the current version, so that the hash stays valid.
 - **GitHub Metadata Fetch** - Detects GitHub URLs and auto-fills package description, license, homepage, tags, and release notes from the repository API.
-- **Update Existing Packages** - Search any existing WinGet package by identifier. All metadata is loaded automatically, then just add the new installer URL.
+- **Update Existing Packages** - Search any existing WinGet package by identifier, or by the URL of its repository, its manifest or its pull request. All metadata is loaded automatically, then just add the new installer URL.
 - **Multi-Language Interface** - English, French, Japanese, Simplified and Traditional Chinese. Follows the Windows display language, or the one chosen in Settings.
 - **Multi-Locale Support** - Add translations for package descriptions in multiple languages (en-US, fr-FR, de-DE, etc.) with dedicated locale manifests.
 - **Live YAML Preview** - Review generated manifests (version, installer, and locale files) before submitting. Copy to clipboard or save to disk.
@@ -86,7 +86,7 @@ Download the latest installer from the [Releases](https://github.com/drrakendu78
 | Framework | [Tauri 3](https://v2.tauri.app/) (alpha) |
 | Web engine | Embedded Chromium ([CEF](https://github.com/chromiumembedded/cef)), WebView2 is not needed |
 | Frontend | React 18 + TypeScript |
-| Styling | Tailwind CSS + Radix UI |
+| Styling | Tailwind CSS |
 | Backend | Rust |
 | State | Zustand (persisted) |
 | Auth | GitHub OAuth Device Flow |

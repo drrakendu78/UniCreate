@@ -39,38 +39,29 @@ pub struct Validation {
     pub output: String,
 }
 
+/// Writes the files of a manifest to a folder.
+pub fn write_files(folder: &Path, files: &[YamlFile]) -> Result<(), String> {
+    for file in files {
+        let name = &file.file_name;
+        if !name.ends_with(".yaml") || name.contains(['/', '\\', ':']) || name.contains("..") {
+            return Err(format!("Invalid file name: {}", name));
+        }
+        std::fs::write(folder.join(name), &file.content).map_err(|e| format!("Cannot write file: {}", e))?;
+    }
+    Ok(())
+}
+
 /// The manifest in a folder of its own, deleted when it goes out of scope.
 struct ManifestFolder(PathBuf);
 
 impl ManifestFolder {
     fn create(files: &[YamlFile]) -> Result<Self, String> {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-
         if files.is_empty() {
             return Err("There is no manifest to check".to_string());
         }
-        for file in files {
-            let name = &file.file_name;
-            if !name.ends_with(".yaml") || name.contains(['/', '\\', ':']) || name.contains("..") {
-                return Err(format!("Invalid file name: {}", name));
-            }
-        }
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let folder = Self(std::env::temp_dir().join(format!(
-            "unicreate-manifest-{}-{}-{}",
-            std::process::id(),
-            unique,
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        )));
+        let folder = Self(crate::hash::temp_path());
         std::fs::create_dir(&folder.0).map_err(|e| format!("Cannot create directory: {}", e))?;
-        for file in files {
-            std::fs::write(folder.0.join(&file.file_name), &file.content)
-                .map_err(|e| format!("Cannot write file: {}", e))?;
-        }
+        write_files(&folder.0, files)?;
         Ok(folder)
     }
 }
@@ -81,9 +72,7 @@ impl Drop for ManifestFolder {
     }
 }
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 /// APPINSTALLER_CLI_ERROR_MANIFEST_VALIDATION_WARNING: valid, with warnings.
@@ -101,9 +90,7 @@ fn start_error(error: std::io::Error) -> String {
 /// Runs winget in the background.
 async fn winget(arguments: &[&str], path: Option<&Path>) -> Result<Output, String> {
     let mut command = tokio::process::Command::new("winget");
-    command.args(arguments).args(path).arg("--disable-interactivity").kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
+    command.args(arguments).args(path).arg("--disable-interactivity").kill_on_drop(true).creation_flags(CREATE_NO_WINDOW);
     tokio::time::timeout(Duration::from_secs(120), command.output())
         .await
         .map_err(|_| "winget did not answer".to_string())?
@@ -161,9 +148,7 @@ pub async fn test_install(files: &[YamlFile]) -> Result<(), String> {
         return Err("winget may not install local manifests on this computer. Run this command once as administrator: winget settings --enable LocalManifestFiles".to_string());
     }
     let mut command = tokio::process::Command::new("winget");
-    command.args(["install", "--manifest"]).arg(&folder.0).arg("--wait");
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NEW_CONSOLE);
+    command.args(["install", "--manifest"]).arg(&folder.0).arg("--wait").creation_flags(CREATE_NEW_CONSOLE);
     let status = command.status().await.map_err(start_error)?;
     match status.code() {
         Some(0) => Ok(()),

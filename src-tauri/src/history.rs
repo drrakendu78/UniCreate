@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::github::RecoveredPr;
+use crate::github::PullRequest;
 
 const MAX_RECENT_PACKAGES: usize = 20;
 
@@ -39,16 +39,16 @@ fn parse_pr_title(title: &str) -> Option<(String, String)> {
     Some((words[..at].join(" "), words[at + 1..].join(" ")))
 }
 
-impl From<RecoveredPr> for SubmissionEntry {
-    fn from(pr: RecoveredPr) -> Self {
+impl From<PullRequest> for SubmissionEntry {
+    fn from(pr: PullRequest) -> Self {
         let (package_id, version) =
             parse_pr_title(&pr.title).unwrap_or_else(|| (pr.title.clone(), "-".to_string()));
-        Self { package_id, version, pr_url: pr.pr_url, date: pr.created_at, user: pr.user_login }
+        Self { package_id, version, pr_url: pr.url, date: pr.created_at, user: pr.user.login }
     }
 }
 
 /// The packages of these pull requests, without duplicates.
-pub fn package_ids(prs: &[RecoveredPr]) -> Vec<String> {
+pub fn package_ids(prs: &[PullRequest]) -> Vec<String> {
     let mut ids = Vec::new();
     for (id, _) in prs.iter().filter_map(|pr| parse_pr_title(&pr.title)) {
         if !ids.contains(&id) {

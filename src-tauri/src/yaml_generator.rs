@@ -205,20 +205,8 @@ pub struct YamlFile {
     pub content: String,
 }
 
-fn opt_field(key: &str, value: &Option<String>) -> String {
-    match value {
-        Some(v) if !v.is_empty() => format_yaml_field(key, v),
-        _ => String::new(),
-    }
-}
-
-/// For a text that only the default locale requires: the others inherit it from there.
-fn inherited_field(key: &str, value: &str) -> String {
-    if value.trim().is_empty() {
-        String::new()
-    } else {
-        format_yaml_field(key, value)
-    }
+fn filled(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|value| !value.is_empty())
 }
 
 fn needs_yaml_quotes(value: &str) -> bool {
@@ -226,44 +214,13 @@ fn needs_yaml_quotes(value: &str) -> bool {
         return true;
     }
 
-    let lower = value.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off"
-    ) {
-        return true;
-    }
-
-    let starts_with_special = matches!(
-        value.chars().next(),
-        Some('-'
-            | '?'
-            | ':'
-            | ','
-            | '['
-            | ']'
-            | '{'
-            | '}'
-            | '#'
-            | '&'
-            | '*'
-            | '!'
-            | '|'
-            | '>'
-            | '@'
-            | '`'
-            | '"'
-            | '\'')
-    );
-    if starts_with_special {
-        return true;
-    }
-
-    value.contains(": ")
+    let is_word = ["null", "~", "true", "false", "yes", "no", "on", "off"].iter().any(|w| value.eq_ignore_ascii_case(w));
+    is_word
+        || value.starts_with(|c| "-?:,[]{}#&*!|>@`\"'".contains(c))
+        || value.contains(": ")
         || value.contains(" #")
         || value.ends_with(':')
-        || value.contains('\t')
-        || value.chars().any(|c| c.is_control())
+        || value.contains(|c: char| c.is_control())
 }
 
 fn format_yaml_scalar(value: &str) -> String {
@@ -288,23 +245,39 @@ fn format_yaml_field(key: &str, value: &str) -> String {
     }
 }
 
-fn schema_header(manifest_kind: &str) -> String {
-    format!(
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.{}.{}.schema.json\n\n",
-        manifest_kind, MANIFEST_SCHEMA_VERSION
-    )
+/// A field of the manifest itself, left out when it is empty.
+fn opt_field(key: &str, value: &Option<String>) -> String {
+    filled(value).map(|value| format_yaml_field(key, value)).unwrap_or_default()
 }
 
-fn generate_version_yaml(m: &ManifestData) -> YamlFile {
-    let mut content = schema_header("version");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("DefaultLocale", &m.default_locale));
-    content.push_str(&format_yaml_field("ManifestType", "version"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
+/// A field on one line, further in. Left out without a value.
+fn line(start: &str, key: &str, value: Option<&str>) -> String {
+    value.map(|value| format!("{start}{key}: {}\n", format_yaml_scalar(value))).unwrap_or_default()
+}
+
+fn list(indent: &str, key: &str, items: &Option<Vec<String>>) -> String {
+    let Some(items) = items.as_ref().filter(|items| !items.is_empty()) else {
+        return String::new();
+    };
+    let items: String = items.iter().map(|item| format!("{indent}- {}\n", format_yaml_scalar(item))).collect();
+    format!("{indent}{key}:\n{items}")
+}
+
+/// A file of the manifest, around what is special to its kind.
+fn yaml_file(m: &ManifestData, kind: &str, name: &str, fields: &str) -> YamlFile {
+    let schema = MANIFEST_SCHEMA_VERSION;
+    let id = &m.package_identifier;
     YamlFile {
-        file_name: format!("{}.yaml", m.package_identifier),
-        content,
+        file_name: format!("{id}{name}.yaml"),
+        content: [
+            &format!("# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{schema}.schema.json\n\n"),
+            &format_yaml_field("PackageIdentifier", id),
+            &format_yaml_field("PackageVersion", &m.package_version),
+            fields,
+            &format_yaml_field("ManifestType", kind),
+            &format_yaml_field("ManifestVersion", schema),
+        ]
+        .concat(),
     }
 }
 
@@ -312,22 +285,17 @@ fn format_switches(indent: &str, switches: &InstallerSwitches) -> String {
     if switches.is_empty() {
         return String::new();
     }
-    let mut out = format!("{indent}InstallerSwitches:\n");
-    for (key, value) in switches.entries() {
-        out.push_str(&format!("{indent}  {key}: {}\n", format_yaml_scalar(value)));
-    }
-    out
+    let start = format!("{indent}  ");
+    let lines: String = switches.entries().map(|(key, value)| line(&start, key, Some(value))).collect();
+    format!("{indent}InstallerSwitches:\n{lines}")
 }
 
 /// winget gives an installer every top-level value it does not set itself. A top-level value
 /// is only kept when all installers have one of their own: what the app shows for an installer
 /// is then what winget uses, also after a value was cleared.
-fn shared_scope(m: &ManifestData) -> Option<&String> {
-    let scope = m.installer_defaults.as_ref()?.scope.as_ref().filter(|s| !s.is_empty())?;
-    m.installers
-        .iter()
-        .all(|i| i.scope.as_ref().is_some_and(|s| !s.is_empty()))
-        .then_some(scope)
+fn shared_scope(m: &ManifestData) -> Option<&str> {
+    let scope = filled(&m.installer_defaults.as_ref()?.scope)?;
+    m.installers.iter().all(|i| filled(&i.scope).is_some()).then_some(scope)
 }
 
 /// Like [`shared_scope`]. winget inherits switches one by one.
@@ -344,283 +312,107 @@ fn shared_switches(m: &ManifestData) -> Option<&InstallerSwitches> {
 }
 
 fn generate_installer_yaml(m: &ManifestData) -> YamlFile {
-    let mut content = schema_header("installer");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
+    let scope = shared_scope(m);
+    let switches = shared_switches(m);
+    let shared = m.installer_defaults.as_ref();
 
-    if let Some(ref os) = m.minimum_os_version {
-        if !os.is_empty() {
-            content.push_str(&format_yaml_field("MinimumOSVersion", os));
-        }
+    let mut out = opt_field("MinimumOSVersion", &m.minimum_os_version);
+    if let Some(shared) = shared {
+        out += &opt_field("InstallerLocale", &shared.installer_locale);
+        out += &opt_field("InstallerType", &shared.installer_type);
+        out += &line("", "Scope", scope);
+        out += &opt_field("UpgradeBehavior", &shared.upgrade_behavior);
+        out += &opt_field("ElevationRequirement", &shared.elevation_requirement);
+        out += &list("", "InstallModes", &shared.install_modes);
+        out += &switches.map(|switches| format_switches("", switches)).unwrap_or_default();
+        out += &shared.carried_fields.as_ref().map(|fields| fields.to_yaml("")).unwrap_or_default();
     }
 
-    if let Some(ref defaults) = m.installer_defaults {
-        if let Some(ref locale) = defaults.installer_locale {
-            if !locale.is_empty() {
-                content.push_str(&format_yaml_field("InstallerLocale", locale));
+    out += "Installers:\n";
+    for installer in &m.installers {
+        // What is the same for all installers is not repeated.
+        let own = |value, shared: Option<&Option<String>>| {
+            filled(value).filter(|value| Some(*value) != shared.and_then(|shared| shared.as_deref()))
+        };
+        let same_type = shared
+            .and_then(|shared| shared.installer_type.as_ref())
+            .is_some_and(|shared| shared.eq_ignore_ascii_case(&installer.installer_type));
+
+        out += &line("- ", "Architecture", Some(&installer.architecture));
+        out += &line("  ", "InstallerLocale", own(&installer.installer_locale, shared.map(|s| &s.installer_locale)));
+        out += &line("  ", "InstallerType", (!same_type).then_some(&installer.installer_type));
+        out += &line("  ", "InstallerUrl", Some(&installer.installer_url));
+        out += &line("  ", "InstallerSha256", Some(&installer.installer_sha256));
+        out += &line("  ", "NestedInstallerType", filled(&installer.nested_installer_type));
+        if let Some(files) = installer.nested_installer_files.as_ref().filter(|files| !files.is_empty()) {
+            out += "  NestedInstallerFiles:\n";
+            for file in files {
+                out += &line("  - ", "RelativeFilePath", Some(&file.relative_file_path));
+                out += &line("    ", "PortableCommandAlias", filled(&file.portable_command_alias));
             }
         }
-        if let Some(ref installer_type) = defaults.installer_type {
-            if !installer_type.is_empty() {
-                content.push_str(&format_yaml_field("InstallerType", installer_type));
+        out += &line("  ", "Scope", filled(&installer.scope).filter(|own| Some(*own) != scope));
+        out += &line("  ", "SignatureSha256", filled(&installer.signature_sha256));
+        out += &line("  ", "ProductCode", filled(&installer.product_code));
+        out += &line("  ", "UpgradeBehavior", own(&installer.upgrade_behavior, shared.map(|s| &s.upgrade_behavior)));
+        out += &line(
+            "  ",
+            "ElevationRequirement",
+            own(&installer.elevation_requirement, shared.map(|s| &s.elevation_requirement)),
+        );
+        if shared.is_none_or(|shared| shared.install_modes != installer.install_modes) {
+            out += &list("  ", "InstallModes", &installer.install_modes);
+        }
+        if let Some(own) = &installer.installer_switches {
+            if !switches.is_some_and(|shared| shared.entries().eq(own.entries())) {
+                out += &format_switches("  ", own);
             }
         }
-        if let Some(scope) = shared_scope(m) {
-            content.push_str(&format_yaml_field("Scope", scope));
-        }
-        if let Some(ref ub) = defaults.upgrade_behavior {
-            if !ub.is_empty() {
-                content.push_str(&format_yaml_field("UpgradeBehavior", ub));
-            }
-        }
-        if let Some(ref er) = defaults.elevation_requirement {
-            if !er.is_empty() {
-                content.push_str(&format_yaml_field("ElevationRequirement", er));
-            }
-        }
-        if let Some(ref modes) = defaults.install_modes {
-            if !modes.is_empty() {
-                content.push_str("InstallModes:\n");
-                for mode in modes {
-                    content.push_str(&format!("- {}\n", format_yaml_scalar(mode)));
-                }
-            }
-        }
-        if let Some(switches) = shared_switches(m) {
-            content.push_str(&format_switches("", switches));
-        }
-        if let Some(ref carried) = defaults.carried_fields {
-            content.push_str(&carried.to_yaml(""));
-        }
+        out += &installer.carried_fields.as_ref().map(|fields| fields.to_yaml("  ")).unwrap_or_default();
     }
-
-    // Helper closures to check if a per-installer value differs from the defaults
-    let default_locale = m.installer_defaults.as_ref().and_then(|d| d.installer_locale.as_ref());
-    let default_type = m.installer_defaults.as_ref().and_then(|d| d.installer_type.as_ref());
-    let default_scope = shared_scope(m);
-    let default_ub = m.installer_defaults.as_ref().and_then(|d| d.upgrade_behavior.as_ref());
-    let default_er = m.installer_defaults.as_ref().and_then(|d| d.elevation_requirement.as_ref());
-    let default_modes = m.installer_defaults.as_ref().and_then(|d| d.install_modes.as_ref());
-    let default_switches = shared_switches(m);
-
-    content.push_str("Installers:\n");
-
-    for inst in &m.installers {
-        content.push_str(&format!(
-            "- Architecture: {}\n",
-            format_yaml_scalar(&inst.architecture)
-        ));
-        // Only write per-installer fields if they differ from defaults
-        if let Some(ref installer_locale) = inst.installer_locale {
-            if !installer_locale.is_empty() && Some(installer_locale) != default_locale {
-                content.push_str(&format!(
-                    "  InstallerLocale: {}\n",
-                    format_yaml_scalar(installer_locale)
-                ));
-            }
-        }
-        let type_differs = default_type.map_or(true, |dt| !dt.eq_ignore_ascii_case(&inst.installer_type));
-        if type_differs {
-            content.push_str(&format!(
-                "  InstallerType: {}\n",
-                format_yaml_scalar(&inst.installer_type)
-            ));
-        }
-        content.push_str(&format!(
-            "  InstallerUrl: {}\n",
-            format_yaml_scalar(&inst.installer_url)
-        ));
-        content.push_str(&format!("  InstallerSha256: {}\n", inst.installer_sha256));
-
-        if let Some(ref nit) = inst.nested_installer_type {
-            if !nit.is_empty() {
-                content.push_str(&format!("  NestedInstallerType: {}\n", format_yaml_scalar(nit)));
-            }
-        }
-        if let Some(ref nif_list) = inst.nested_installer_files {
-            if !nif_list.is_empty() {
-                content.push_str("  NestedInstallerFiles:\n");
-                for nif in nif_list {
-                    content.push_str(&format!("  - RelativeFilePath: {}\n", format_yaml_scalar(&nif.relative_file_path)));
-                    if let Some(ref alias) = nif.portable_command_alias {
-                        if !alias.is_empty() {
-                            content.push_str(&format!("    PortableCommandAlias: {}\n", format_yaml_scalar(alias)));
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(ref scope) = inst.scope {
-            if !scope.is_empty() && Some(scope) != default_scope {
-                content.push_str(&format!("  Scope: {}\n", format_yaml_scalar(scope)));
-            }
-        }
-        if let Some(ref sig) = inst.signature_sha256 {
-            if !sig.is_empty() {
-                content.push_str(&format!("  SignatureSha256: {}\n", sig));
-            }
-        }
-        if let Some(ref pc) = inst.product_code {
-            if !pc.is_empty() {
-                content.push_str(&format!("  ProductCode: {}\n", format_yaml_scalar(pc)));
-            }
-        }
-        if let Some(ref ub) = inst.upgrade_behavior {
-            if !ub.is_empty() && Some(ub) != default_ub {
-                content.push_str(&format!(
-                    "  UpgradeBehavior: {}\n",
-                    format_yaml_scalar(ub)
-                ));
-            }
-        }
-        if let Some(ref er) = inst.elevation_requirement {
-            if !er.is_empty() && Some(er) != default_er {
-                content.push_str(&format!(
-                    "  ElevationRequirement: {}\n",
-                    format_yaml_scalar(er)
-                ));
-            }
-        }
-        if let Some(ref modes) = inst.install_modes {
-            if !modes.is_empty() && Some(modes) != default_modes {
-                content.push_str("  InstallModes:\n");
-                for mode in modes {
-                    content.push_str(&format!("    - {}\n", format_yaml_scalar(mode)));
-                }
-            }
-        }
-
-        // Only write per-installer switches if they differ from defaults
-        if let Some(ref switches) = inst.installer_switches {
-            let same = default_switches.is_some_and(|shared| shared.entries().eq(switches.entries()));
-            if !same {
-                content.push_str(&format_switches("  ", switches));
-            }
-        }
-        if let Some(ref carried) = inst.carried_fields {
-            content.push_str(&carried.to_yaml("  "));
-        }
-    }
-
-    content.push_str(&format_yaml_field("ManifestType", "installer"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!("{}.installer.yaml", m.package_identifier),
-        content,
-    }
+    yaml_file(m, "installer", ".installer", &out)
 }
 
-fn generate_locale_yaml(m: &ManifestData) -> YamlFile {
-    let l = &m.locale;
-    let mut content = schema_header("defaultLocale");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("PackageLocale", &l.package_locale));
-    content.push_str(&format_yaml_field("Publisher", &l.publisher));
-
-    content.push_str(&opt_field("PublisherUrl", &l.publisher_url));
-    content.push_str(&opt_field("PublisherSupportUrl", &l.publisher_support_url));
-    content.push_str(&opt_field("PrivacyUrl", &l.privacy_url));
-    content.push_str(&opt_field("Author", &l.author));
-    content.push_str(&format_yaml_field("PackageName", &l.package_name));
-    content.push_str(&opt_field("ReleaseDate", &l.release_date));
-    content.push_str(&opt_field("PackageUrl", &l.package_url));
-    content.push_str(&format_yaml_field("License", &l.license));
-    content.push_str(&opt_field("LicenseUrl", &l.license_url));
-    content.push_str(&opt_field("Copyright", &l.copyright));
-    content.push_str(&opt_field("CopyrightUrl", &l.copyright_url));
-    content.push_str(&format_yaml_field("ShortDescription", &l.short_description));
-    content.push_str(&opt_field("Description", &l.description));
-    content.push_str(&opt_field("Moniker", &l.moniker));
-
-    if let Some(ref tags) = l.tags {
-        if !tags.is_empty() {
-            content.push_str("Tags:\n");
-            for tag in tags {
-                content.push_str(&format!("- {}\n", format_yaml_scalar(tag)));
-            }
-        }
-    }
-
-    content.push_str(&opt_field("ReleaseNotes", &l.release_notes));
-    content.push_str(&opt_field("ReleaseNotesUrl", &l.release_notes_url));
-    if let Some(ref carried) = l.carried_fields {
-        content.push_str(&carried.to_yaml());
-    }
-    content.push_str(&format_yaml_field("ManifestType", "defaultLocale"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!(
-            "{}.locale.{}.yaml",
-            m.package_identifier, l.package_locale
-        ),
-        content,
-    }
-}
-
-fn generate_additional_locale_yaml(m: &ManifestData, l: &LocaleData) -> YamlFile {
-    let mut content = schema_header("locale");
-    content.push_str(&format_yaml_field("PackageIdentifier", &m.package_identifier));
-    content.push_str(&format_yaml_field("PackageVersion", &m.package_version));
-    content.push_str(&format_yaml_field("PackageLocale", &l.package_locale));
-    content.push_str(&inherited_field("Publisher", &l.publisher));
-
-    content.push_str(&opt_field("PublisherUrl", &l.publisher_url));
-    content.push_str(&opt_field("PublisherSupportUrl", &l.publisher_support_url));
-    content.push_str(&opt_field("PrivacyUrl", &l.privacy_url));
-    content.push_str(&opt_field("Author", &l.author));
-    content.push_str(&inherited_field("PackageName", &l.package_name));
-    content.push_str(&opt_field("ReleaseDate", &l.release_date));
-    content.push_str(&opt_field("PackageUrl", &l.package_url));
-    content.push_str(&inherited_field("License", &l.license));
-    content.push_str(&opt_field("LicenseUrl", &l.license_url));
-    content.push_str(&opt_field("Copyright", &l.copyright));
-    content.push_str(&opt_field("CopyrightUrl", &l.copyright_url));
-    content.push_str(&inherited_field("ShortDescription", &l.short_description));
-    content.push_str(&opt_field("Description", &l.description));
-
-    if let Some(ref tags) = l.tags {
-        if !tags.is_empty() {
-            content.push_str("Tags:\n");
-            for tag in tags {
-                content.push_str(&format!("- {}\n", format_yaml_scalar(tag)));
-            }
-        }
-    }
-
-    content.push_str(&opt_field("ReleaseNotes", &l.release_notes));
-    content.push_str(&opt_field("ReleaseNotesUrl", &l.release_notes_url));
-    if let Some(ref carried) = l.carried_fields {
-        content.push_str(&carried.to_yaml());
-    }
-    content.push_str(&format_yaml_field("ManifestType", "locale"));
-    content.push_str(&format_yaml_field("ManifestVersion", MANIFEST_SCHEMA_VERSION));
-
-    YamlFile {
-        file_name: format!(
-            "{}.locale.{}.yaml",
-            m.package_identifier, l.package_locale
-        ),
-        content,
-    }
-}
-
-pub fn generate_yaml(manifest: &ManifestData) -> Vec<YamlFile> {
-    let mut files = vec![
-        generate_version_yaml(manifest),
-        generate_installer_yaml(manifest),
-        generate_locale_yaml(manifest),
+/// `kind` is `defaultLocale` or `locale`.
+fn generate_locale_yaml(m: &ManifestData, l: &LocaleData, kind: &str) -> YamlFile {
+    let is_default = kind == "defaultLocale";
+    // Only the default locale has to have these texts: the others inherit them from there.
+    let required = |key, value: &str| match is_default || !value.trim().is_empty() {
+        true => format_yaml_field(key, value),
+        false => String::new(),
+    };
+    let fields = [
+        format_yaml_field("PackageLocale", &l.package_locale),
+        required("Publisher", &l.publisher),
+        opt_field("PublisherUrl", &l.publisher_url),
+        opt_field("PublisherSupportUrl", &l.publisher_support_url),
+        opt_field("PrivacyUrl", &l.privacy_url),
+        opt_field("Author", &l.author),
+        required("PackageName", &l.package_name),
+        opt_field("ReleaseDate", &l.release_date),
+        opt_field("PackageUrl", &l.package_url),
+        required("License", &l.license),
+        opt_field("LicenseUrl", &l.license_url),
+        opt_field("Copyright", &l.copyright),
+        opt_field("CopyrightUrl", &l.copyright_url),
+        required("ShortDescription", &l.short_description),
+        opt_field("Description", &l.description),
+        if is_default { opt_field("Moniker", &l.moniker) } else { String::new() },
+        list("", "Tags", &l.tags),
+        opt_field("ReleaseNotes", &l.release_notes),
+        opt_field("ReleaseNotesUrl", &l.release_notes_url),
+        l.carried_fields.as_ref().map(LocaleFields::to_yaml).unwrap_or_default(),
     ];
+    yaml_file(m, kind, &format!(".locale.{}", l.package_locale), &fields.concat())
+}
 
-    if let Some(ref locales) = manifest.additional_locales {
-        for locale in locales {
-            files.push(generate_additional_locale_yaml(manifest, locale));
-        }
-    }
-
+pub fn generate_yaml(m: &ManifestData) -> Vec<YamlFile> {
+    let mut files = vec![
+        yaml_file(m, "version", "", &format_yaml_field("DefaultLocale", &m.default_locale)),
+        generate_installer_yaml(m),
+        generate_locale_yaml(m, &m.locale, "defaultLocale"),
+    ];
+    files.extend(m.additional_locales.iter().flatten().map(|locale| generate_locale_yaml(m, locale, "locale")));
     files
 }
 

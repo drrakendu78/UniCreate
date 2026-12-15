@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useManifestStore } from "@/stores/manifest-store";
 import { useAuthSessionStore } from "@/stores/auth-session-store";
+import { useToastStore } from "@/stores/toast-store";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import {
@@ -85,6 +86,7 @@ function DiffViewer({ published, file, noChangesLabel }: { published: YamlFile[]
 export function StepReview() {
   const { manifest, generatedYaml, setGeneratedYaml, setStep, isUpdate, previousVersion } = useManifestStore();
   const activeSessionToken = useAuthSessionStore((s) => s.activeSessionToken);
+  const addToast = useToastStore((s) => s.addToast);
   const t = useT();
   const [activeTab, setActiveTab] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -96,14 +98,14 @@ export function StepReview() {
   const [showDiff, setShowDiff] = useState(false);
   const [oldYaml, setOldYaml] = useState<YamlFile[]>([]);
   const [loadingOld, setLoadingOld] = useState(false);
-  const [oldError, setOldError] = useState<string | null>(null);
+  const [oldError, setOldError] = useState(false);
 
   useEffect(() => {
     const generate = async () => {
       setLoading(true);
       setError(null);
       try {
-        const files = await invoke<{ fileName: string; content: string }[]>("generate_yaml", { manifest });
+        const files = await invoke<YamlFile[]>("generate_yaml", { manifest });
         setGeneratedYaml(files);
       } catch (e) {
         setError(errorText(e));
@@ -120,7 +122,7 @@ export function StepReview() {
     let cancelled = false;
     const fetchOld = async () => {
       setLoadingOld(true);
-      setOldError(null);
+      setOldError(false);
       try {
         const files = await invoke<YamlFile[]>("fetch_existing_yaml_files", {
           packageId: manifest.packageIdentifier,
@@ -129,9 +131,8 @@ export function StepReview() {
         });
         if (!cancelled) setOldYaml(files);
       } catch {
-        // If we can't fetch old YAML (e.g. first version update), try previous version
-        // Just show empty for now
-        if (!cancelled) setOldError("couldNotFetch");
+        // Everything is shown as new.
+        if (!cancelled) setOldError(true);
       } finally {
         if (!cancelled) setLoadingOld(false);
       }
@@ -163,7 +164,7 @@ export function StepReview() {
         version: manifest.packageVersion,
       });
     } catch (e) {
-      console.error("Save failed:", e);
+      addToast(errorText(e), "error");
     }
   };
 

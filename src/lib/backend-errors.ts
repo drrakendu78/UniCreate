@@ -14,18 +14,16 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "GitHub API error (HTTP {})": "GitHub API でエラーが発生しました (HTTP {0})",
     "GitHub API rate limit exceeded. Please sign in with GitHub to increase the limit.":
       "GitHub API の利用回数の上限に達しました。GitHub でサインインすると上限が増えます。",
-    "GitHub search failed (HTTP {})": "GitHub の検索に失敗しました (HTTP {0})",
     "GitHub device flow returned HTTP {}": "GitHub のサインインを開始できませんでした (HTTP {0})",
     "Not a GitHub URL": "GitHub の URL ではありません",
     "Invalid release tag": "リリースのタグが正しくありません",
     "Missing token": "トークンがありません",
-    "Invalid token (HTTP {})": "トークンが無効です (HTTP {0})",
+    "Invalid token (HTTP 401)": "トークンが無効です (HTTP 401)",
     "The code has expired. Please try again.": "コードの有効期限が切れました。もう一度お試しください。",
     "Access was denied by the user.": "アクセスが許可されませんでした。",
     "Unexpected authentication error. Please try again.":
       "認証中に予期しないエラーが発生しました。もう一度お試しください。",
     "Unexpected response from GitHub": "GitHub から予期しない応答が返されました",
-    "Too many PR URLs (max 20)": "PR の URL が多すぎます (20 個まで)",
 
     // Published packages
     "Package '{}' not found in winget-pkgs": "パッケージ '{0}' は winget-pkgs に見つかりませんでした",
@@ -35,21 +33,17 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "Locale YAML parse error: {}": "ロケールの YAML を読み取れませんでした: {0}",
     "Version YAML parse error: {}": "バージョンの YAML を読み取れませんでした: {0}",
     "Installer YAML parse error: {}": "インストーラーの YAML を読み取れませんでした: {0}",
-    "YAML file too large (max 512 KB)": "YAML ファイルが大きすぎます (512 KB まで)",
-    "Empty file": "ファイルが空です",
 
     // Package identifier and version
-    "Invalid package identifier format (expected Publisher.Package)":
-      "パッケージ識別子の形式が正しくありません (Publisher.Package の形式で入力してください)",
     "Invalid package identifier format": "パッケージ識別子の形式が正しくありません",
-    "Invalid package identifier: contains forbidden characters": "パッケージ識別子に使用できない文字が含まれています",
+    "No package was found for this URL. Enter the package identifier, or a URL of winget-pkgs or of the GitHub repository.":
+      "この URL のパッケージは見つかりませんでした。パッケージ識別子か、winget-pkgs または GitHub リポジトリの URL を入力してください。",
     "Package identifier contains invalid characters": "パッケージ識別子に使用できない文字が含まれています",
     "Package identifier must be between 1 and 128 characters": "パッケージ識別子は 1 ～ 128 文字で入力してください",
     "Package identifier must have at least Publisher.Package format":
       "パッケージ識別子は Publisher.Package の形式で入力してください",
     "Version must be between 1 and 64 characters": "バージョンは 1 ～ 64 文字で入力してください",
     "Version contains invalid characters": "バージョンに使用できない文字が含まれています",
-    "Invalid version format": "バージョンの形式が正しくありません",
 
     // Installers
     "Invalid URL": "URL が正しくありません",
@@ -78,11 +72,10 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "Task failed: {}": "処理に失敗しました: {0}",
 
     // Saving and submitting manifests
-    "Too many YAML files (max 10)": "YAML ファイルが多すぎます (10 個まで)",
-    "YAML file content too large (max 512 KB)": "YAML ファイルの内容が大きすぎます (512 KB まで)",
     "Cannot find desktop directory": "デスクトップのフォルダーが見つかりません",
     "Cannot create directory: {}": "フォルダーを作成できませんでした: {0}",
     "Cannot write file: {}": "ファイルに書き込めませんでした: {0}",
+    "Cannot open folder: {}": "フォルダーを開けませんでした: {0}",
     "Invalid file name: {}": "ファイル名が正しくありません: {0}",
     "The checklist is not complete": "チェックリストにチェックの付いていない項目があります",
     "There is no manifest to check": "検証するマニフェストがありません",
@@ -113,7 +106,6 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "Cannot clear token: {}": "トークンを削除できませんでした: {0}",
 
     // Updating UniCreate
-    "Missing update download URL": "更新のダウンロード URL がありません",
     "Update URL must use https://": "更新の URL は https:// で始まる必要があります",
     "Invalid update file name": "更新のファイル名が正しくありません",
     "Updater not found. Please reinstall the application.":
@@ -162,6 +154,11 @@ export function translateError(message: string, lang: AppLanguage): string {
     if (match) return text.replace(/\{(\d)\}/g, (_, index) => match[Number(index) + 1] ?? "");
   }
   return message;
+}
+
+/** GitHub does not accept the session any more. Other numbers in a message may contain 401 too. */
+export function isSignedOut(error: unknown): boolean {
+  return /\(HTTP 401\)/.test(String(error));
 }
 
 /** Message of a failed command in the current language. */

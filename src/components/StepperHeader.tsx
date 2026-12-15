@@ -40,7 +40,7 @@ export function StepperHeader() {
             >
               <div
                 className={cn(
-                  "flex h-[18px] w-[18px] items-center justify-center rounded-full text-[10px] font-bold transition-all",
+                  "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold transition-all",
                   isActive && "bg-primary text-white",
                   isCompleted && "bg-emerald-500/15 text-emerald-500",
                   !isActive && !isCompleted && "bg-muted text-muted-foreground"
@@ -48,13 +48,13 @@ export function StepperHeader() {
               >
                 {isCompleted ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : step.num}
               </div>
-              <span className="hidden sm:inline">{t(step.label)}</span>
+              <span className="hidden whitespace-nowrap min-[950px]:inline">{t(step.label)}</span>
             </button>
 
             {index < steps.length - 1 && (
               <div
                 className={cn(
-                  "mx-0.5 h-px w-5 transition-colors",
+                  "mx-0.5 h-px w-2 transition-colors min-[950px]:w-5",
                   index < currentIndex ? "bg-emerald-500/30" : "bg-border"
                 )}
               />
