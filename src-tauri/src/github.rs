@@ -322,9 +322,9 @@ fn parse_github_url(url: &str) -> Option<(String, String, Option<String>)> {
     let owner = parts[gh_idx + 1].to_string();
     let repo = parts[gh_idx + 2].to_string();
 
-    // Try to extract tag from releases URL
+    // Try to extract tag from releases URL. A tag may contain slashes: @scope/app@1.0
     let tag = if parts.len() > gh_idx + 5 && parts[gh_idx + 3] == "releases" && parts[gh_idx + 4] == "download" {
-        Some(parts[gh_idx + 5].to_string())
+        Some(parts[gh_idx + 5..(parts.len() - 1).max(gh_idx + 6)].join("/"))
     } else if parts.len() > gh_idx + 5 && parts[gh_idx + 3] == "releases" && parts[gh_idx + 4] == "tag" {
         Some(parts[gh_idx + 5].to_string())
     } else {
@@ -487,7 +487,7 @@ pub async fn fetch_repo_metadata(url: &str, token: Option<&str>) -> Result<RepoM
     // Validate tag if present: no path traversal or query injection
     if let Some(ref t) = tag {
         if t.is_empty() || t.len() > 128
-            || t.contains('/') || t.contains('\\') || t.contains("..")
+            || t.contains('\\') || t.contains("..")
             || t.contains('?') || t.contains('#') || t.contains('%')
         {
             return Err("Invalid release tag".to_string());
@@ -2002,6 +2002,15 @@ mod tests {
     use crate::installer_entry::{build_entry, EntryOptions};
     use crate::manifest_edit::manifest_for_update;
     use crate::yaml_generator::generate_yaml;
+
+    #[test]
+    fn release_tags_in_urls() {
+        let tag = |path: &str| parse_github_url(&format!("https://github.com/o/r{path}")).unwrap().2;
+        assert_eq!(tag("/releases/download/v1.0/a.exe").as_deref(), Some("v1.0"));
+        assert_eq!(tag("/releases/download/@scope/app@2.6.11/a.exe").as_deref(), Some("@scope/app@2.6.11"));
+        assert_eq!(tag("/releases/tag/v1.0").as_deref(), Some("v1.0"));
+        assert_eq!(tag("/releases/latest/download/a.exe"), None);
+    }
 
     fn items(item_type: &str, names: &[&str]) -> Vec<GitHubContentItem> {
         names.iter().map(|name| GitHubContentItem { name: name.to_string(), item_type: item_type.into() }).collect()

@@ -66,6 +66,10 @@ const translated: Partial<Record<AppLanguage, Record<string, string>>> = {
     "Read error: {}": "ファイルを読み取れませんでした: {0}",
     "Temp file error: {}": "一時ファイルを作成できませんでした: {0}",
     "Analysis failed: {}": "解析に失敗しました: {0}",
+    "The URL leads to a web page, not to an installer":
+      "この URL はウェブページです。インストーラーを直接ダウンロードする URL を入力してください。",
+    "The URL now leads to another file than the selected one":
+      "この URL のファイルは、選択したローカルファイルと異なります。サイズが一致しません。",
     "File too large (max 2 GB)": "ファイルが大きすぎます (2 GB まで)",
     "File not found or inaccessible": "ファイルが見つからないか、開くことができません",
     "Unsupported file type. Only installer files ({}) are allowed.":

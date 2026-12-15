@@ -247,6 +247,8 @@ pub fn build_entry(
         carried_fields: None,
         scope_switches: analysis.scope_switches.clone().filter(|_| takes_arguments),
         switch_note,
+        original_url: None,
+        url_may_change: false,
     };
 
     if let Some(template) = pick_template(&options.templates, &entry) {

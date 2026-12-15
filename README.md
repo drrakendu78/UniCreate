@@ -25,7 +25,7 @@
 
 ## Features
 
-- **Smart Installer Analysis** - Paste a download URL or drag and drop a local file. UniCreate computes the SHA256 hash, detects installer type (EXE, MSI, MSIX, Inno, NSIS, WiX...) and architecture automatically.
+- **Smart Installer Analysis** - Paste a download URL or drag and drop a local file. UniCreate computes the SHA256 hash, detects installer type (EXE, MSI, MSIX, Inno, NSIS, WiX...) and architecture automatically. A URL that always leads to the latest version is replaced by the one of the current version, so that the hash stays valid.
 - **GitHub Metadata Fetch** - Detects GitHub URLs and auto-fills package description, license, homepage, tags, and release notes from the repository API.
 - **Update Existing Packages** - Search any existing WinGet package by identifier. All metadata is loaded automatically, then just add the new installer URL.
 - **Multi-Language Interface** - English, French, Japanese, Simplified and Traditional Chinese. Follows the Windows display language, or the one chosen in Settings.

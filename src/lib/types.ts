@@ -71,6 +71,10 @@ export interface InstallerEntry {
   scopeSwitches?: ScopeSwitches;
   /** Not part of the manifest. */
   switchNote?: SwitchNote;
+  /** The "latest version" URL that `installerUrl` was found with. Not part of the manifest. */
+  originalUrl?: string;
+  /** Another file may be behind `installerUrl` later on. Not part of the manifest. */
+  urlMayChange?: boolean;
 }
 
 export interface InstallerDefaults {
@@ -159,6 +163,12 @@ export interface EntryOptions {
 export interface AnalyzedInstaller {
   entry: InstallerEntry;
   metadata: RepoMetadata | null;
+}
+
+/** An installer URL whose file is not the one that was hashed, or could not be checked. */
+export interface OutdatedUrl {
+  url: string;
+  error: string | null;
 }
 
 export interface ManifestCheck {

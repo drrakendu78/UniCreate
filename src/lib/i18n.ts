@@ -166,6 +166,29 @@ const translations = {
     "zh-Hans": "NSIS 安装程序没有用于阻止重启的标准参数，因此未添加。",
     "zh-Hant": "NSIS 安裝程式沒有用於阻止重新啟動的標準引數，因此未新增。",
   },
+  "installer.latestResolved": {
+    en: "This URL always leads to the latest version, so the manifest uses the URL of the version it leads to now. Entered URL: {url}",
+    fr: "Cette URL mène toujours à la dernière version : le manifeste utilise donc l'URL de la version actuelle. URL saisie : {url}",
+    ja: "常に最新版につながる URL だったため、マニフェストには現在の版の URL を使います。入力した URL: {url}",
+    "zh-Hans": "此 URL 始终指向最新版本，因此清单使用当前版本的 URL。输入的 URL：{url}",
+    "zh-Hant": "此 URL 一律指向最新版本，因此資訊清單使用目前版本的 URL。輸入的 URL：{url}",
+  },
+  "installer.urlMayChange": {
+    en: "The file at this URL may be replaced when a new version is released. The hash then no longer matches and winget cannot install the package. Use a URL with the version number if there is one. The file is checked again right before the submission.",
+    fr: "Le fichier de cette URL peut être remplacé à la sortie d'une nouvelle version. Le hash ne correspond alors plus et winget ne peut plus installer le package. Utilisez une URL contenant le numéro de version s'il en existe une. Le fichier est vérifié de nouveau juste avant l'envoi.",
+    ja: "この URL のファイルは、新しい版が出ると差し替えられる可能性があります。差し替えられるとハッシュが一致せず、winget でインストールできなくなります。バージョン番号の入った URL がある場合は、そちらを使ってください。送信の直前にファイルをもう一度照合します。",
+    "zh-Hans": "发布新版本时，此 URL 的文件可能会被替换。届时哈希将不再匹配，winget 将无法安装该软件包。如果有包含版本号的 URL，请使用它。提交前会再次检查该文件。",
+    "zh-Hant": "發佈新版本時，此 URL 的檔案可能會被取代。屆時雜湊將不再相符，winget 將無法安裝該套件。如果有包含版本號碼的 URL，請使用它。提交前會再次檢查該檔案。",
+  },
+  "installer.refreshHash": { en: "Compute the hash again", fr: "Recalculer le hash", ja: "ハッシュを計算し直す", "zh-Hans": "重新计算哈希", "zh-Hant": "重新計算雜湊" },
+  "installer.hashChanged": {
+    en: "The file has changed and the hash was updated. Check the package version too.",
+    fr: "Le fichier a changé et le hash a été mis à jour. Vérifiez aussi la version du package.",
+    ja: "ファイルが変わっていたため、ハッシュを更新しました。パッケージのバージョンも確認してください。",
+    "zh-Hans": "文件已更改，哈希已更新。请同时检查软件包版本。",
+    "zh-Hant": "檔案已變更，雜湊已更新。請一併檢查套件版本。",
+  },
+  "installer.hashUnchanged": { en: "The file has not changed.", fr: "Le fichier n'a pas changé.", ja: "ファイルは変わっていません。", "zh-Hans": "文件没有更改。", "zh-Hant": "檔案沒有變更。" },
   "installer.recentReleases": { en: "Recent releases", fr: "Releases récentes", ja: "最近のリリース", "zh-Hans": "最近的发布版本", "zh-Hant": "最近的版本" },
   "installer.loadingReleases": { en: "Loading releases...", fr: "Chargement des releases...", ja: "リリースを読み込んでいます...", "zh-Hans": "正在加载发布版本...", "zh-Hant": "正在載入版本..." },
   "installer.noAssets": { en: "No assets", fr: "Aucun asset", ja: "アセットなし", "zh-Hans": "无资源文件", "zh-Hant": "無資產檔案" },
@@ -304,6 +327,21 @@ const translations = {
   "submit.authDesc": { en: "Sign in with your GitHub account", fr: "Connectez-vous avec votre compte GitHub", ja: "GitHub アカウントでサインインしてください", "zh-Hans": "使用您的 GitHub 账户登录", "zh-Hant": "使用您的 GitHub 帳戶登入" },
   "submit.disconnect": { en: "Disconnect", fr: "Déconnexion", ja: "サインアウト", "zh-Hans": "断开连接", "zh-Hant": "中斷連線" },
   "submit.creatingPr": { en: "Creating PR...", fr: "Création de la PR...", ja: "PR を作成しています...", "zh-Hans": "正在创建 PR...", "zh-Hant": "正在建立 PR..." },
+  "submit.checkingHashes": { en: "Checking the installers...", fr: "Vérification des installeurs...", ja: "インストーラーを照合しています...", "zh-Hans": "正在检查安装程序...", "zh-Hant": "正在檢查安裝程式..." },
+  "submit.checkFailed": {
+    en: "Not submitted: the installer could not be checked. {error} ({url})",
+    fr: "Envoi annulé : l'installeur n'a pas pu être vérifié. {error} ({url})",
+    ja: "送信を中止しました。インストーラーを照合できませんでした。{error} ({url})",
+    "zh-Hans": "未提交：无法检查安装程序。{error}（{url}）",
+    "zh-Hant": "未提交：無法檢查安裝程式。{error}（{url}）",
+  },
+  "submit.installerChanged": {
+    en: "Not submitted: the file at this URL is no longer the one the hash was computed for. A new version may have been released. Go back to step 1, choose \"Compute the hash again\" and check the package version. {urls}",
+    fr: "Envoi annulé : le fichier de cette URL n'est plus celui dont le hash a été calculé. Une nouvelle version est peut-être sortie. Revenez à l'étape 1, choisissez « Recalculer le hash » et vérifiez la version du package. {urls}",
+    ja: "送信を中止しました。この URL のファイルが、ハッシュを計算したときのものと変わっています。新しい版が公開された可能性があります。ステップ 1 に戻って「ハッシュを計算し直す」を押し、パッケージのバージョンも確認してください。{urls}",
+    "zh-Hans": "未提交：此 URL 的文件与计算哈希时的文件不同，可能已发布新版本。请返回步骤 1，选择“重新计算哈希”，并检查软件包版本。{urls}",
+    "zh-Hant": "未提交：此 URL 的檔案與計算雜湊時的檔案不同，可能已發佈新版本。請返回步驟 1，選擇「重新計算雜湊」，並檢查套件版本。{urls}",
+  },
   "submit.prCreated": { en: "Pull Request Created", fr: "Pull Request créée", ja: "プルリクエストを作成しました", "zh-Hans": "拉取请求已创建", "zh-Hant": "提取要求已建立" },
   "submit.submitted": { en: "{id} v{v} has been submitted.", fr: "{id} v{v} a été soumis.", ja: "{id} v{v} を送信しました。", "zh-Hans": "{id} v{v} 已提交。", "zh-Hant": "{id} v{v} 已提交。" },
   "submit.viewOnGithub": { en: "View on GitHub", fr: "Voir sur GitHub", ja: "GitHub で表示", "zh-Hans": "在 GitHub 上查看", "zh-Hant": "在 GitHub 上檢視" },
@@ -431,7 +469,7 @@ type Vars = Record<string, string | number>;
 export function t(key: TranslationKey, lang: AppLanguage, vars: Vars = {}): string {
   let text: string = translations[key]?.[lang] ?? translations[key]?.en ?? key;
   for (const [name, value] of Object.entries(vars)) {
-    text = text.replaceAll(`{${name}}`, String(value));
+    text = text.replaceAll(`{${name}}`, () => String(value));
   }
   return text;
 }

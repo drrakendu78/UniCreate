@@ -5,6 +5,7 @@ import { useToastStore } from "@/stores/toast-store";
 import { useUserRepos } from "@/hooks/use-user-repos";
 import { useManifestCheck } from "@/hooks/use-manifest-check";
 import { InstallerArguments } from "@/components/InstallerArguments";
+import { InstallerUrlNote } from "@/components/InstallerUrlNote";
 import type {
   Architecture, InstallerType, InstallerEntry, AnalyzedInstaller, EntryOptions,
   RepoMetadata, HashResult, RepoReleaseInfo, ReleaseAssetInfo,
@@ -164,17 +165,19 @@ export function StepInstaller() {
 
   const handleAddFromLocal = async () => {
     if (!localHash || !url.trim()) return;
-    const trimmed = url.trim();
+    let entry: InstallerEntry;
+    setError(null);
     try {
-      addInstaller(await invoke<InstallerEntry>("build_local_installer", {
-        url: trimmed, file: localHash, options: formOptions(),
-      }));
+      entry = await invoke<InstallerEntry>("build_local_installer", {
+        url: url.trim(), file: localHash, options: formOptions(),
+      });
     } catch (e) { setError(errorText(e)); return; }
+    addInstaller(entry);
 
     // Fetch repo metadata from the URL if it's a GitHub link
-    if (trimmed.includes("github.com/")) {
+    if (entry.installerUrl.includes("github.com/")) {
       try {
-        await applyMetadata(await invoke<RepoMetadata>("fetch_repo_metadata", { url: trimmed, token: activeSessionToken ?? null }));
+        await applyMetadata(await invoke<RepoMetadata>("fetch_repo_metadata", { url: entry.installerUrl, token: activeSessionToken ?? null }));
       } catch { /* metadata fetch failed — non-blocking */ }
     }
 
@@ -433,6 +436,7 @@ export function StepInstaller() {
                   </div>
                   <p className="truncate text-[12px] text-muted-foreground/70">{installer.installerUrl}</p>
                   <p className="font-mono text-[11px] text-muted-foreground select-all">{installer.installerSha256}</p>
+                  <InstallerUrlNote installer={installer} index={index} />
                   <InstallerArguments installer={installer} index={index} />
                 </div>
                 <button onClick={() => removeInstaller(index)} className="mt-1 rounded-md p-1.5 text-muted-foreground opacity-0 transition-all group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive">

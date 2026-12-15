@@ -6,7 +6,7 @@ import { useAuthSessionStore } from "@/stores/auth-session-store";
 import { useDeviceFlow } from "@/hooks/use-device-flow";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
-import type { GitHubUser } from "@/lib/types";
+import type { GitHubUser, OutdatedUrl } from "@/lib/types";
 import {
   ArrowLeft, Send, Loader2, ExternalLink, CheckCircle2,
   AlertCircle, Github, Package, FileCode, RotateCcw, Lock, Unlock, Copy, Check,
@@ -34,6 +34,7 @@ export function StepSubmit() {
   const [token, setToken] = useState(activeSessionToken ?? "");
   const [prUrl, setPrUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
   const [githubUser, setGithubUser] = useState<string | null>(savedSessionUser ?? null);
   const [rememberToken, setRememberToken] = useState(false);
 
@@ -114,6 +115,18 @@ export function StepSubmit() {
     addToast(t("session.disconnected"), "info");
   };
 
+  /** The file of a "latest version" URL may have been replaced since it was hashed. */
+  const findOutdatedInstaller = async (): Promise<string | null> => {
+    setIsChecking(true);
+    try {
+      const found = await invoke<OutdatedUrl[]>("find_changed_installers", { yamlFiles: generatedYaml });
+      const failed = found.find((installer) => installer.error);
+      if (failed) return t("submit.checkFailed", { url: failed.url, error: errorText(failed.error) });
+      return found.length > 0 ? t("submit.installerChanged", { urls: found.map((f) => f.url).join(" ") }) : null;
+    } catch (e) { return errorText(e); }
+    finally { setIsChecking(false); }
+  };
+
   const handleSubmit = async () => {
     const trimmedToken = token.trim();
     if (!trimmedToken) {
@@ -124,6 +137,13 @@ export function StepSubmit() {
     if (!hasSavedSession) touchEphemeralSession();
 
     setIsSubmitting(true); setError(null);
+    const outdated = await findOutdatedInstaller();
+    if (outdated) {
+      setError(outdated);
+      addToast(t("submit.prFailedToast"), "error");
+      setIsSubmitting(false);
+      return;
+    }
     try {
       const url = await invoke<string>("submit_manifest", {
         token: trimmedToken, yamlFiles: generatedYaml,
@@ -291,7 +311,7 @@ export function StepSubmit() {
         </button>
         <button onClick={handleSubmit} disabled={!githubUser || isSubmitting} data-action="primary"
           className={cn("flex items-center gap-2 rounded-lg px-5 py-2 text-[13px] font-medium transition-all duration-200", "bg-emerald-600 text-white hover:bg-emerald-500 active:scale-[0.98]", "disabled:cursor-not-allowed disabled:opacity-40")}>
-          {isSubmitting ? (<><Loader2 className="h-3.5 w-3.5 animate-spin" />{t("submit.creatingPr")}</>) : (<><Send className="h-3.5 w-3.5" />{t("submit.submitPr")}</>)}
+          {isSubmitting ? (<><Loader2 className="h-3.5 w-3.5 animate-spin" />{t(isChecking ? "submit.checkingHashes" : "submit.creatingPr")}</>) : (<><Send className="h-3.5 w-3.5" />{t("submit.submitPr")}</>)}
         </button>
       </div>
     </div>

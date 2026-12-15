@@ -5,6 +5,7 @@ mod history;
 mod installer_analysis;
 mod installer_entry;
 mod language;
+mod latest_url;
 mod manifest_edit;
 mod winget_version;
 mod yaml_diff;
@@ -40,17 +41,43 @@ async fn analyze_installer(
     token: Option<String>,
 ) -> Result<AnalyzedInstaller, String> {
     let nested_path = Some(options.nested_relative_file_path.trim().to_string()).filter(|p| !p.is_empty());
+    let download = hash::open(&url).await?;
+    // For a "latest version" URL, the one it leads to: the details belong to the same version
+    // as the file, even when a new one comes out meanwhile.
+    let installer_url = download.url.clone();
     let metadata = async {
-        if url.contains("github.com/") {
-            github::fetch_repo_metadata(&url, token.as_deref()).await.ok()
-        } else {
-            None
+        for url in [Some(&installer_url.url), installer_url.original.as_ref()].into_iter().flatten() {
+            if url.contains("github.com/") {
+                if let Ok(metadata) = github::fetch_repo_metadata(url, token.as_deref()).await {
+                    return Some(metadata);
+                }
+            }
         }
+        None
     };
-    let (download, metadata) = tokio::join!(hash::download_and_analyze(&url, nested_path), metadata);
-    let (file, nested) = download?;
-    let entry = installer_entry::build_entry(&url, &file, nested.as_ref().unwrap_or(&file.analysis), &options);
+    let (file, metadata) = tokio::join!(download.read(nested_path), metadata);
+    let (file, nested) = file?;
+    let mut entry = installer_entry::build_entry(&url, &file, nested.as_ref().unwrap_or(&file.analysis), &options);
+    installer_url.apply_to(&mut entry);
     Ok(AnalyzedInstaller { entry, metadata })
+}
+
+/// Downloads the installer again and takes over its hash. The rest of the entry stays.
+#[tauri::command]
+async fn refresh_installer(mut entry: InstallerEntry) -> Result<InstallerEntry, String> {
+    let download = hash::open(&entry.installer_url).await?;
+    let installer_url = download.url.clone();
+    let (file, _) = download.read(None).await?;
+    entry.installer_sha256 = file.sha256;
+    entry.signature_sha256 = file.signature_sha256;
+    installer_url.apply_to(&mut entry);
+    Ok(entry)
+}
+
+/// Before the submission: the "latest version" URLs that now lead to another file.
+#[tauri::command]
+async fn find_changed_installers(yaml_files: Vec<YamlFile>) -> Result<Vec<hash::OutdatedUrl>, String> {
+    hash::changed_urls(&yaml_files).await
 }
 
 #[tauri::command]
@@ -65,12 +92,15 @@ async fn build_local_installer(
     file: hash::HashResult,
     options: EntryOptions,
 ) -> Result<InstallerEntry, String> {
+    let installer_url = hash::url_for_local_file(&url, file.file_size).await?;
     run_blocking(move || {
         let nested = match (&file.file_path, options.nested_relative_file_path.trim()) {
             (Some(path), inside) if !inside.is_empty() => hash::analyze_nested(path.as_ref(), inside),
             _ => None,
         };
-        Ok(installer_entry::build_entry(&url, &file, nested.as_ref().unwrap_or(&file.analysis), &options))
+        let mut entry = installer_entry::build_entry(&url, &file, nested.as_ref().unwrap_or(&file.analysis), &options);
+        installer_url.apply_to(&mut entry);
+        Ok(entry)
     })
     .await
 }
@@ -555,6 +585,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             analyze_installer,
+            refresh_installer,
+            find_changed_installers,
             hash_local_file,
             build_local_installer,
             set_installer_scope,

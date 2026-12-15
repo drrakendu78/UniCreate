@@ -87,6 +87,13 @@ pub struct InstallerEntry {
     /// Shown in the app, not part of the manifest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub switch_note: Option<SwitchNote>,
+    /// The "latest version" URL that `installer_url` was found with (see `latest_url.rs`).
+    /// Shown in the app, not part of the manifest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_url: Option<String>,
+    /// Another file may be behind `installer_url` later on. Not part of the manifest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub url_may_change: bool,
 }
 
 /// Arguments that choose the scope, for an installer that supports both.
